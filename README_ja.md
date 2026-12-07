@@ -320,8 +320,11 @@ A: 対応しています。v2.4.0 以降、入力は `.mobi` / `.azw` / `.azw3` 
 
 ## License
 
-このプロジェクトは [GPL-3.0](./LICENSE) ライセンスで提供されます。
+このプロジェクトは [GPL-3.0-only](./LICENSE) ライセンスで提供されます。
 
 ### サードパーティ依存ライセンス
 
-本ツールは実行時に mobi ライブラリ（v0.4.1、Titusz Pan メンテナンス版）に依存しており、そのライセンスは GPL-3.0-only です。配布時は GPL-3.0 の要件に従ってください。
+- `mobi`（v0.4.1、Titusz Pan メンテナンス版）：GPL-3.0-only
+- `pillow`（オプション、`--img-edit` 画像パイプライン用）：MIT-CMU
+- `tqdm`（オプション、プログレスバー用）：MIT / MPL-2.0 デュアルライセンス
+- `pyinstaller`（開発用パッケージングのみ）：GPL-2.0-or-later（bootloader 配布例外付き）

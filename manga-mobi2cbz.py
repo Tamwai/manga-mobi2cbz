@@ -138,6 +138,12 @@ manga-mobi2cbz — 将 mobi/azw/azw3/epub 电子书漫画文件批量转换为 c
 要求: Python 3.10+
 
 更新日志:
+    v3.6.5 (2026-12-08)
+        - 修复：许可证声明不一致——LICENSE 文件误用 AGPL-3.0 文本，现更换
+          为 GPL-3.0 官方文本，与代码头 SPDX（GPL-3.0-only）及三语 README
+          声明对齐
+        - 文档：三语 README License 章节改为 GPL-3.0-only 表述，并补齐
+          第三方依赖许可表（mobi / pillow / tqdm / pyinstaller）
     v3.6.4 (2026-10-24)
         - 修复：OPF/HTML 资源路径越界——新增 _path_inside 边界校验并应用到
           extract_images_from_html / extract_images_by_spine / find_ncx /
@@ -836,7 +842,7 @@ manga-mobi2cbz — 将 mobi/azw/azw3/epub 电子书漫画文件批量转换为 c
           EOCD + testzip 完整性校验、失败清理半成品
 """
 
-__version__ = "3.6.4"
+__version__ = "3.6.5"
 
 SCRIPT_NAME = "manga-mobi2cbz"
 

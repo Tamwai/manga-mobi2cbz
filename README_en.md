@@ -323,8 +323,11 @@ See [CHANGELOG_en.md](CHANGELOG_en.md).
 
 ## License
 
-This project is licensed under the [GPL-3.0](./LICENSE).
+This project is licensed under the [GPL-3.0-only](./LICENSE).
 
 ### Third-party dependency license
 
-This tool depends at runtime on the mobi library (v0.4.1, maintained by Titusz Pan), which is licensed under GPL-3.0-only. Please comply with GPL-3.0 requirements when distributing.
+- `mobi` (v0.4.1, maintained by Titusz Pan): GPL-3.0-only
+- `pillow` (optional, for the `--img-edit` image pipeline): MIT-CMU
+- `tqdm` (optional, progress bar): dual-licensed under MIT / MPL-2.0
+- `pyinstaller` (development packaging only): GPL-2.0-or-later (with bootloader distribution exception)

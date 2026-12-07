@@ -1,3 +1,14 @@
+## [3.6.5] - 2026-12-08
+
+### 修复
+
+- **许可证声明不一致** — LICENSE 文件此前误放 AGPL-3.0 文本，与代码头 SPDX（`GPL-3.0-only`）及三语 README 冲突；现统一更换为 GPL-3.0 官方文本，仓库许可证声明三处对齐为 GPL-3.0-only
+
+### 文档
+
+- **三语 README License 章节订正** — 许可表述由「GPL-3.0」改为「GPL-3.0-only」，消除版本歧义
+- **补齐第三方依赖许可表** — 除 `mobi`（GPL-3.0-only）外，新增 `pillow`（MIT-CMU）、`tqdm`（MIT / MPL-2.0 双许可）、`pyinstaller`（GPL-2.0-or-later，含 bootloader 分发例外，仅开发打包使用）
+
 ## [3.6.4] - 2026-10-24
 
 ### 修复

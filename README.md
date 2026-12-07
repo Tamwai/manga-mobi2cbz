@@ -323,8 +323,11 @@ A: 支持。v2.4.0 起输入扩展名扩展为 `.mobi` / `.azw` / `.azw3` / `.ep
 
 ## License
 
-本项目使用 [GPL-3.0](./LICENSE) 许可。
+本项目使用 [GPL-3.0-only](./LICENSE) 许可。
 
 ### 第三方依赖许可
 
-本工具运行时依赖 mobi 库（v0.4.1，Titusz Pan 维护版），其许可证为 GPL-3.0-only，公开分发请遵守 GPL-3.0 相关要求。
+- `mobi`（v0.4.1，Titusz Pan 维护版）：GPL-3.0-only
+- `pillow`（可选，`--img-edit` 图像管线）：MIT-CMU
+- `tqdm`（可选，进度条）：MIT / MPL-2.0 双许可
+- `pyinstaller`（仅开发打包使用）：GPL-2.0-or-later（含 bootloader 分发例外）

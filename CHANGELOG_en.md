@@ -1,3 +1,14 @@
+## [3.6.5] - 2026-12-08
+
+### Fixed
+
+- **Inconsistent license declaration** — the LICENSE file previously contained AGPL-3.0 text, conflicting with the source header SPDX (`GPL-3.0-only`) and the trilingual READMEs; it has now been replaced with the official GPL-3.0 text, aligning all three license declarations to GPL-3.0-only
+
+### Documentation
+
+- **Corrected the License section in all three READMEs** — wording changed from "GPL-3.0" to "GPL-3.0-only" to remove version ambiguity
+- **Completed the third-party dependency license list** — in addition to `mobi` (GPL-3.0-only), added `pillow` (MIT-CMU), `tqdm` (dual-licensed MIT / MPL-2.0), and `pyinstaller` (GPL-2.0-or-later with bootloader distribution exception, used only for development packaging)
+
 ## [3.6.4] - 2026-10-24
 
 ### Fixes
