@@ -138,6 +138,13 @@ manga-mobi2cbz — 将 mobi/azw/azw3/epub 电子书漫画文件批量转换为 c
 要求: Python 3.10+
 
 更新日志:
+    v3.7.0 (2026-12-08)
+        - 变更：分页筛选零命中不再中断整批任务，该文件计失败、其他文件继续
+        - 变更：单文件超时改用可丢弃的后台线程，进程退出不再等待卡死任务，
+          超时后晚到的结果不会写入目标
+        - 修复：就地转换图片格式后同步更新 ComicInfo.xml 页面引用
+        - 修复：--unpack 解 mobi 后清理临时目录；重命名避开 Windows 保留名
+        - 文档：三语 README 与 CHANGELOG 按用户视角重写
     v3.6.5 (2026-12-08)
         - 修复：许可证声明不一致——LICENSE 文件误用 AGPL-3.0 文本，现更换
           为 GPL-3.0 官方文本，与代码头 SPDX（GPL-3.0-only）及三语 README
@@ -842,11 +849,12 @@ manga-mobi2cbz — 将 mobi/azw/azw3/epub 电子书漫画文件批量转换为 c
           EOCD + testzip 完整性校验、失败清理半成品
 """
 
-__version__ = "3.6.5"
+__version__ = "3.7.0"
 
 SCRIPT_NAME = "manga-mobi2cbz"
 
 import glob
+import inspect
 import json
 import locale
 import os
@@ -869,8 +877,7 @@ from enum import Enum
 from pathlib import Path
 from datetime import datetime
 from collections import Counter
-import concurrent.futures
-from concurrent.futures import ThreadPoolExecutor
+import threading
 
 # =========================
 # 多语言（轻量 i18n：zh-CN / zh-TW / en，单文件内完成）
@@ -2509,6 +2516,11 @@ def norm_path(p: Path) -> str:
     return str(p.resolve()).lower()
 
 
+def _tmp_sibling(path: Path) -> Path:
+    """目标文件同目录的原子写入临时路径（带进程号，避免多实例互相覆盖）。"""
+    return path.with_name(path.name + f".tmp.{os.getpid()}")
+
+
     # 输入：目标函数 func、超时秒数 timeout 及透传参数；输出：(timed_out, result) 二元组：
     # 超时 → (True, None)，正常 → (False, func 的返回值)
 def estimate_expanded_size(path: Path) -> int:
@@ -2550,29 +2562,43 @@ def check_disk_space(target_dir: Path, temp_dir: Path, required_bytes: int) -> s
     return None
 
 
-def run_with_timeout(func, timeout: float, *args, **kwargs):
-    """在单线程池中执行 func；返回 (timed_out, result) 二元组：
+class PagesEmptyError(ValueError):
+    """分页筛选零命中：按文件计入失败，不中断整批任务。"""
+
+
+def run_with_timeout(func, timeout: float, *args, abort_event: threading.Event | None = None, **kwargs):
+    """在 daemon 工作线程中执行 func；返回 (timed_out, result) 二元组：
     超时 → (True, None)，正常 → (False, func 的返回值)。
 
     timeout <= 0 时不限制，直接在当前线程执行。
-
-    注意：Python 线程无法强制杀死阻塞任务，超时后 mobi.extract 的工作线程
-    会后台残留，持续占用内存 / IO；批量大量损坏文件时可能堆积后台僵尸线程，
-    无法真正终止。若需彻底隔离卡死任务，可改用 multiprocessing 实现可终止
-    子进程，但会增加跨平台兼容复杂度，暂未采用。"""
+    工作线程设为 daemon，进程退出时不再等待卡死的解包任务；超时后调用方
+    应设置 abort_event，func 在落盘前检查该事件，避免晚到的结果覆盖汇总。
+    注意：Python 线程无法强制杀死阻塞中的 C 调用，超时后线程在进程结束前
+    仍会占用内存 / IO；被丢弃线程留下的临时目录可能留在系统临时目录。"""
     if timeout <= 0:
         return False, func(*args, **kwargs)
-    executor = ThreadPoolExecutor(max_workers=1)
-    future = executor.submit(func, *args, **kwargs)
-    try:
-        return False, future.result(timeout=timeout)
-    except (TimeoutError, concurrent.futures.TimeoutError):
-        # Python 3.10 中 concurrent.futures.TimeoutError 为独立类，
-        # 3.11 起才成为内置 TimeoutError 别名，两者都捕获保证跨版本一致
+    if abort_event is not None:
+        try:
+            if "abort_event" in inspect.signature(func).parameters:
+                kwargs["abort_event"] = abort_event
+        except (TypeError, ValueError):
+            pass
+    box: dict = {}
+
+    def _target():
+        try:
+            box["value"] = func(*args, **kwargs)
+        except BaseException as exc:  # 子线程异常需原样抛回主线程
+            box["error"] = exc
+
+    th = threading.Thread(target=_target, daemon=True)
+    th.start()
+    th.join(timeout)
+    if th.is_alive():
         return True, None
-    finally:
-        # wait=False：不等待可能永久阻塞的工作线程
-        executor.shutdown(wait=False)
+    if "error" in box:
+        raise box["error"]
+    return False, box["value"]
 
 # 全局输出控制：--quiet 抑制 info 输出，--log 将输出同时写入文件，
 # --short-summary 精简汇总（不逐条罗列成功/跳过文件路径），
@@ -2932,10 +2958,14 @@ def dedupe_ebook_files(files: list[Path], ext_priority: list[str]) -> tuple[list
 
 
 def sanitize_filename_component(name: str) -> str:
-    """替换 Windows 文件名非法字符（<>:"/\\|?*）与 ASCII 控制字符（\x00-\x1f\x7f）为下划线，
-    并去除 Windows 资源管理器会隐藏的尾部点/空格，保证各平台文件名可写"""
+    """替换 Windows 文件名非法字符（<>:"/\\|?*）与 ASCII 控制字符为下划线，
+    去除尾部点/空格，并避开 Windows 保留设备名（CON/PRN/AUX/NUL/COM1-9/LPT1-9）。"""
     name = re.sub(r'[<>:"/\\|?*\x00-\x1f\x7f]', "_", name)
-    return re.sub(r"[. ]+$", "", name)
+    name = re.sub(r"[. ]+$", "", name)
+    base = name.split(".", 1)[0].upper()
+    if base in {"CON", "PRN", "AUX", "NUL"} or re.fullmatch(r"(?:COM|LPT)[1-9]", base):
+        name = "_" + name
+    return name
 
 
 def flat_base_name(ebook_path: Path, input_root: Path | None) -> str:
@@ -3270,7 +3300,8 @@ def select_mobi_dir(tempdir: Path, prefer: str) -> Path:
 
     # 输入：电子书路径与转换选项（delete/prefer/drop_extra/overwrite/output_dir/compress）；输出：(cbz 路径或 None, ConvStatus, 原因, 来源)
 def ebook_to_cbz(ebook_path: Path, prefer: str = "mobi8", drop_expr: object | None = None, overwrite: bool = False, output_dir: Path | None = None, compress: int = 0, flatten: bool = False, input_root: Path | None = None, comicinfo: bool = True, setinfo_args: list | None = None, double_page: float | None = None, rename_template: str | None = None, img_edit_ops: object | None = None,
-                pages_expr: object | None = None) -> tuple[Path | None, ConvStatus, str | None, dict | None]:
+                pages_expr: object | None = None,
+                abort_event: threading.Event | None = None) -> tuple[Path | None, ConvStatus, str | None, dict | None]:
     """将单个电子书文件转换为 cbz
 
     prefer: "auto"（默认）双目录时优先 mobi8，mobi8 为空壳（无图片）自动回退 mobi7
@@ -3430,9 +3461,9 @@ def ebook_to_cbz(ebook_path: Path, prefer: str = "mobi8", drop_expr: object | No
             if oob:
                 _emit_pages_oob(oob, len(images))
             if sel_idx is None or not sel_idx:
-                # 全部越界/空命中 → 报错终止
+                # 全部越界/空命中 → 本文件计失败，其他文件继续转换
                 emit(t("pages.empty", total=len(images)), level="error")
-                sys.exit(2)
+                return None, ConvStatus.FAIL, "pages_empty", None
             if len(sel_idx) != len(images):
                 emit(t("pages.selected", count=len(sel_idx), total=len(images),
                        expr=format_pages_hint(pages_expr)), level="summary")
@@ -3548,9 +3579,12 @@ def ebook_to_cbz(ebook_path: Path, prefer: str = "mobi8", drop_expr: object | No
                 return None, ConvStatus.FAIL, "comicinfo", None
             emit(t("comicinfo.generating"))
 
+        if abort_event is not None and abort_event.is_set():
+            return None, ConvStatus.FAIL, "timeout", None
+
         # Step 4: 打包为 cbz（默认 ZIP 无压缩，图片本身已压缩；--compress 1-9 启用 deflate）
-        # v2.2.1 原子替换：先写 cbz.tmp，全部成功后 os.replace，避免中途崩溃残留残缺 CBZ
-        tmp_cbz = cbz_path.with_name(cbz_path.name + ".tmp")
+        # 先写临时文件，全部成功后 os.replace，避免中途崩溃残留残缺 CBZ
+        tmp_cbz = _tmp_sibling(cbz_path)
         seen_paths = set()  # 归一化路径集合：判物理重复（同一物理文件重复出现则跳过不写入）
         skipped_dup = 0
         comicinfo_failed = None
@@ -3602,7 +3636,10 @@ def ebook_to_cbz(ebook_path: Path, prefer: str = "mobi8", drop_expr: object | No
             return None, ConvStatus.FAIL, "verify", None
         emit(t("convert.verify_ok", msg=msg))
 
-        # 原子替换：校验通过后才覆盖目标 cbz
+        # 原子替换：校验通过后才覆盖目标 cbz；超时中止时不让晚到的结果落盘
+        if abort_event is not None and abort_event.is_set():
+            tmp_cbz.unlink(missing_ok=True)
+            return None, ConvStatus.FAIL, "timeout", None
         os.replace(str(tmp_cbz), str(cbz_path))
         size_mb = cbz_path.stat().st_size / (1024 * 1024)
         emit(t("convert.done", name=cbz_path.name, count=len(images), size=f"{size_mb:.1f}"))
@@ -3697,7 +3734,7 @@ def read_exth_metadata(p: Path) -> dict:
         with open(p, "rb") as f:
             head = f.read(HEAD_READ_BYTES)
         idx = head.find(b"EXTH")
-        if idx < 0 or idx > EXTH_MAX_OFFSET:
+        if idx < 0 or idx > EXTH_MAX_OFFSET or idx + 12 > len(head):
             return {}
         count = struct.unpack(">I", head[idx + 8:idx + 12])[0]
         if count <= 0 or count > 1000:
@@ -3709,6 +3746,8 @@ def read_exth_metadata(p: Path) -> dict:
         pos = idx + 12
         meta = {}
         for _ in range(count):
+            if pos + 8 > len(head):
+                break  # 记录头越界时保留已解析字段，不再抛 struct.error 丢光元数据
             type_id = struct.unpack(">I", head[pos:pos + 4])[0]
             l = struct.unpack(">I", head[pos + 4:pos + 8])[0]
             if l < 8 or pos + l > len(head):
@@ -5798,7 +5837,7 @@ def modify_cbz_comicinfo(cbz_path: Path, setinfo_args: list) -> bool:
     xml_bytes = ET.tostring(root, encoding="utf-8", xml_declaration=True)
     # 重建 zip：流式复制原包全部条目（内存 O(单条目)），仅替换 ComicInfo.xml；
     # 保留各条目原始压缩方式与属性
-    tmp = cbz_path.with_name(cbz_path.name + ".tmp")
+    tmp = _tmp_sibling(cbz_path)
     try:
         with zipfile.ZipFile(str(cbz_path)) as zin, zipfile.ZipFile(str(tmp), "w") as zout:
             wrote_xml = False
@@ -6054,9 +6093,9 @@ def _rewrite_cbz_images(cbz_path: Path, img_edit_ops: list, out_path: Path | Non
                         pages_expr: object | None = None) -> tuple[int, int]:
     """就地重写 CBZ：对内部图片应用 --img-edit 管线（v3.6.0 CBZ 方向修正模式）。
 
-    保持 CBZ 内全部非图片条目字节原样（含 ComicInfo.xml / OPF / 封面等），
-    图片条目的压缩类型尽量沿用原条目。format 操作同时把对应图片条目
-    后缀同步改为目标格式。全部图片均无需改动时返回
+    保持 CBZ 内非图片条目原样（OPF / 封面等）；ComicInfo.xml 仅在 format
+    改名时同步更新 Pages/Page 的 Image 引用。图片条目压缩类型尽量沿用原条目，
+    format 操作同时把对应图片条目后缀改为目标格式。全部图片均无需改动时返回
     (0, total) 且不触碰文件；处理失败的图片保留原字节。
     pages_expr 非 None 时（--pages）：仅对选中页应用管线，其余页原样透传，
     CBZ 总页数不变。越界页汇总提示忽略，全部越界/空命中 → 报错终止。
@@ -6065,6 +6104,7 @@ def _rewrite_cbz_images(cbz_path: Path, img_edit_ops: list, out_path: Path | Non
     """
     with zipfile.ZipFile(str(cbz_path)) as zf:
         infos = list(zf.infolist())
+        ci_original = zf.read("ComicInfo.xml") if any(i.filename == "ComicInfo.xml" for i in infos) else None
         img_infos = [i for i in infos
                      if not i.is_dir() and Path(i.filename).suffix.lower() in IMAGE_EXTENSIONS]
         # 与 --list-images 序号统一：按文件名自然排序后再数页（避免 zip 内存储乱序导致错位）
@@ -6078,9 +6118,9 @@ def _rewrite_cbz_images(cbz_path: Path, img_edit_ops: list, out_path: Path | Non
             if oob:
                 _emit_pages_oob(oob, len(img_infos))
             if sel_idx is None or not sel_idx:
-                # 全部越界/空命中 → 报错终止
+                # 全部越界/空命中 → 本文件失败，不中断整批
                 emit(t("pages.empty", total=len(img_infos)), level="error")
-                raise SystemExit(2)
+                raise PagesEmptyError(t("pages.empty", total=len(img_infos)))
             sel_set = set(sel_idx)
         tmpdir = Path(tempfile.mkdtemp(prefix="imi_cbz_"))
         fmt_spec = _imi_format_from_ops(img_edit_ops)
@@ -6097,17 +6137,37 @@ def _rewrite_cbz_images(cbz_path: Path, img_edit_ops: list, out_path: Path | Non
                 if fmt_spec is not None and target_name.rsplit(".", 1)[-1].lower() != fmt_spec[1]:
                     target_name = _imi_arcname_swap(info.filename, fmt_spec[1])
                 name_map[info.filename] = (target_name, new_bytes)
-    # 外层读句柄已关闭，才可原子替换目标文件（v3.6.0 修复：读写共持句柄致 WinError 5）
+    # format 改名后同步 ComicInfo 的页面引用，避免指向已被改名的旧图片
+    ci_override = None
+    if ci_original is not None and name_map:
+        try:
+            ci_root = safe_et_parse(ci_original).getroot()
+            ci_changed = False
+            for page in ci_root.findall("./Pages/Page"):
+                image_ref = page.get("Image")
+                if not image_ref:
+                    continue
+                mapped = name_map.get(image_ref) or name_map.get(image_ref.split("/")[-1])
+                if mapped is not None:
+                    page.set("Image", mapped[0])
+                    ci_changed = True
+            if ci_changed:
+                ci_override = ET.tostring(ci_root, encoding="utf-8", xml_declaration=True)
+        except Exception:
+            pass  # 元数据不可解析时保留原字节，不影响图片改写
+    # 外层读句柄已关闭，才可原子替换目标文件（读写共持句柄致 WinError 5）
     try:
         if not name_map:
             return 0, len(img_infos)
         target = out_path or cbz_path
-        tmp_out = target.with_name(target.name + ".tmp")
+        tmp_out = _tmp_sibling(target)
         zfi = zipfile.ZipFile(str(cbz_path))
         zfo = zipfile.ZipFile(str(tmp_out), "w", zipfile.ZIP_STORED)
         try:
             for info in infos:
-                if info.filename in name_map:
+                if info.filename == "ComicInfo.xml" and ci_override is not None:
+                    zfo.writestr(info.filename, ci_override)
+                elif info.filename in name_map:
                     target_name, payload = name_map[info.filename]
                     zfo.writestr(target_name, payload)
                 else:
@@ -6121,6 +6181,10 @@ def _rewrite_cbz_images(cbz_path: Path, img_edit_ops: list, out_path: Path | Non
             zfi.close()
         os.replace(str(tmp_out), str(target))
         return len(name_map), len(img_infos)
+    except Exception:
+        if "tmp_out" in locals() and tmp_out.exists():
+            tmp_out.unlink(missing_ok=True)
+        raise
     finally:
         shutil.rmtree(tmpdir, ignore_errors=True)
 
@@ -6130,7 +6194,7 @@ def _preview_img_edit_count(cbz_path: Path, pages_expr: object | None = None) ->
 
     不带 --pages 时返回 CBZ 内图片总数；带 --pages 且 pages_expr 非 None 时
     返回选中页数，并逐条输出命中清单（页号+文件名，供正式执行前核对）；
-    越界页提示忽略，全部越界/空命中 → 报错终止（sys.exit 2）。
+    越界页提示忽略，全部越界/空命中 → 抛出 PagesEmptyError，由模式入口计为失败。
     """
     try:
         with zipfile.ZipFile(str(cbz_path)) as zf:
@@ -6146,13 +6210,15 @@ def _preview_img_edit_count(cbz_path: Path, pages_expr: object | None = None) ->
                 _emit_pages_oob(oob, total)
             if sel_idx is None or not sel_idx:
                 emit(t("pages.empty", total=total), level="error")
-                raise SystemExit(2)
+                raise PagesEmptyError(t("pages.empty", total=total))
             # 命中清单：正式改写前逐条输出「页号 文件名」供核对
             for i in sel_idx:
                 emit(t("pages.hit_line", n=i + 1, name=infos[i].filename), level="summary")
             return len(sel_idx)
+    except PagesEmptyError:
+        raise
     except Exception as e:
-        # v3.6.1：预览统计失败不再静默吞掉，输出独立错误提示后返回 0（与运行期 skip_warn 区分）
+        # 预览统计失败输出独立错误提示后返回 0（与运行期 skip_warn 区分）
         emit(t("img_edit.preview_fail", name=cbz_path.name, err=e), level="warning")
         return 0
 
@@ -6168,34 +6234,49 @@ def modify_cbz_images_mode(cbz_files: list[Path], args) -> int:
     if args.dry_run:
         pbar = create_progress_if_needed(args, cbz_files, t("progress.desc.img_edit"))
         json_files: list = []
+        failed_n = 0
         try:
             for mf in cbz_files:
                 if pbar is not None:
                     pbar.set_postfix_str(truncate_name(mf.name))
-                n = _preview_img_edit_count(mf, args.pages_expr)
-                emit(t("img_edit.plan", name=mf.name, count=n), level="summary")
-                json_files.append({
-                    "source": str(mf),
-                    "status": "pending",
-                    "target": str(mf),
-                    "reason": None,
-                    "elapsed_sec": None,
-                    "dry_run": True,
-                })
+                try:
+                    n = _preview_img_edit_count(mf, args.pages_expr)
+                    emit(t("img_edit.plan", name=mf.name, count=n), level="summary")
+                    json_files.append({
+                        "source": str(mf),
+                        "status": "pending",
+                        "target": str(mf),
+                        "reason": None,
+                        "elapsed_sec": None,
+                        "dry_run": True,
+                    })
+                except PagesEmptyError as e:
+                    failed_n += 1
+                    json_files.append({
+                        "source": str(mf),
+                        "status": "fail",
+                        "target": None,
+                        "reason": str(e),
+                        "elapsed_sec": None,
+                        "dry_run": True,
+                    })
                 if pbar is not None:
                     pbar.update(1)
         finally:
             if pbar is not None:
                 pbar.close()
         emit(t("img_edit.dryrun_end"), level="summary")
-        emit_json(json_files, success=0, skipped=0, failed=0,
+        emit_json(json_files, success=0, skipped=0, failed=failed_n,
                   interrupted=False, total_elapsed=time.perf_counter() - total_start)
-        return 0
+        return failed_n
 
-    # 处理前清单：逐文件列出将就地修正的图片数（与 dry-run 分支一致）
+    # 处理前清单：逐文件列出将就地修正的图片数；空命中文件只提示，失败由处理阶段统一计数
     for mf in cbz_files:
-        n = _preview_img_edit_count(mf, args.pages_expr)
-        emit(t("img_edit.plan", name=mf.name, count=n), level="summary")
+        try:
+            n = _preview_img_edit_count(mf, args.pages_expr)
+            emit(t("img_edit.plan", name=mf.name, count=n), level="summary")
+        except PagesEmptyError:
+            continue
 
     success = 0
     nochange = 0
@@ -6411,24 +6492,27 @@ def unpack_ebook(p: Path, out_root: Path, pages_expr: object | None = None,
     pages_expr 非 None 时（--pages）：只保留选中页对应的图片文件，删除其余
     图片文件（非图片文件如 ComicInfo.xml/OPF/版式文件原样保留）。页码 = 卷内
     第 1 张图 = 第 1 页（自然排序基准）；越界页汇总提示忽略，全部越界/空命中
-    → 报错终止（sys.exit 2）。
+    → 抛出 PagesEmptyError，由模式入口计为失败。
     """
     out_dir = _unpack_target_dir(p, out_root, reserved)
     work: Path | None = None
+    cleanup_root: Path | None = None  # mobi 解包的父临时目录，一并清理
     try:
         if p.suffix.lower() in (".cbz", ".epub"):
             # 方案A：先解包到 out_root 下同盘临时目录，全部成功后再整体 move 提交；
             # 失败/异常/--pages 空命中时由 finally 清理，不留下最终输出目录
             out_root.mkdir(parents=True, exist_ok=True)
             work = Path(tempfile.mkdtemp(prefix=".manga_unpack_", dir=str(out_root)))
+            cleanup_root = work
             with zipfile.ZipFile(str(p)) as zf:
                 _safe_zip_extract(zf, work)
         else:
             _require_mobi()
             tempdir_raw, _ = mobi.extract(str(p))
             tempdir = Path(tempdir_raw)
-            # P0-2: 先按 --prefer 选择 mobi7/mobi8 主目录再平移内容；
-            # 否则 --pages 的 os.walk 编号把两份目录都算进页码，可能跨目录误删
+            cleanup_root = tempdir
+            # 先按 --prefer 选择 mobi7/mobi8 主目录再平移内容，
+            # 避免 --pages 的 os.walk 编号跨目录误删
             work = select_mobi_dir(tempdir, prefer)
         # --pages 指定页：只保留选中页图片文件（作用于临时工作目录）
         if pages_expr is not None:
@@ -6443,9 +6527,9 @@ def unpack_ebook(p: Path, out_root: Path, pages_expr: object | None = None,
             if oob:
                 _emit_pages_oob(oob, len(imgs))
             if sel_idx is None or not sel_idx:
-                # 全部越界/空命中 → 报错终止（finally 清理 work，不留输出目录）
+                # 全部越界/空命中 → 本文件失败（finally 清理 work，不留输出目录）
                 emit(t("pages.empty", total=len(imgs)), level="error")
-                sys.exit(2)
+                raise PagesEmptyError(t("pages.empty", total=len(imgs)))
             keep = set(sel_idx)
             removed = 0
             for i, imgp in enumerate(imgs):
@@ -6466,12 +6550,12 @@ def unpack_ebook(p: Path, out_root: Path, pages_expr: object | None = None,
             shutil.move(str(item), str(out_dir / item.name))
         return out_dir
     finally:
-        # 清理临时工作目录（mobi 的 mobi.extract 临时目录同样在此统一清理）
-        if work is not None and work.exists():
+        # 清理整棵临时根目录：mobi 的 mobi.extract 父目录此前只删了选中的子目录
+        if cleanup_root is not None and cleanup_root.exists():
             try:
-                shutil.rmtree(work)
+                shutil.rmtree(cleanup_root)
             except Exception as e:
-                emit(t("warn.cleanup_tmp_fail", path=work, err=e), level="warning")
+                emit(t("warn.cleanup_tmp_fail", path=cleanup_root, err=e), level="warning")
 
 
 def unpack_mode(ebook_files: list[Path], args) -> int:
@@ -6555,10 +6639,10 @@ def repack_one(src_dir: Path, args) -> bool:
         if oob:
             _emit_pages_oob(oob, len(images))
         if sel_idx is None or not sel_idx:
-            # 全部越界/空命中 → 报错终止
+            # 全部越界/空命中 → 本目录失败，不中断整批
             emit(t("pages.empty", total=len(images)), level="error")
             emit(t("repack.fail_pages", dir=src_dir), level="error")
-            sys.exit(2)
+            return False
         if len(sel_idx) != len(images):
             emit(t("pages.selected", count=len(sel_idx), total=len(images),
                    expr=format_pages_hint(args.pages_expr)), level="summary")
@@ -6623,7 +6707,7 @@ def repack_one(src_dir: Path, args) -> bool:
 
     # 原子打包：先写 .tmp，校验通过后 os.replace；失败只删 .tmp 不碰已有目标
     img_edited = 0
-    tmp = out_file.with_name(out_file.name + ".tmp")
+    tmp = _tmp_sibling(out_file)
     try:
         with zipfile.ZipFile(str(tmp), "w", zipfile.ZIP_STORED) as zf:
             seen: set = set()
@@ -9749,6 +9833,7 @@ def _main() -> None:
         disk_warn = check_disk_space(output_dir or mf.parent, Path(tempfile.gettempdir()), estimate_expanded_size(mf))
         if disk_warn:
             emit(disk_warn, level="warning")
+        abort_event = threading.Event()
         timed_out, converted = run_with_timeout(
             ebook_to_cbz, args.timeout,
             mf, prefer=args.prefer,
@@ -9760,7 +9845,10 @@ def _main() -> None:
             rename_template=args.rename,
             img_edit_ops=args.img_edit_ops,
             pages_expr=args.pages_expr,
+            abort_event=abort_event,
         )
+        if timed_out:
+            abort_event.set()  # 通知晚到的转换线程不得落盘
         file_elapsed = time.perf_counter() - file_start
         json_status = "ok"
         json_target = None

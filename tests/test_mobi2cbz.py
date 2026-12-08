@@ -12,6 +12,7 @@ import io
 import subprocess
 import sys
 import tempfile
+import time
 import types
 import unittest
 import zipfile
@@ -677,13 +678,13 @@ class TestInspectJsonFormats(unittest.TestCase):
 
 
 class TestVersionGuard(unittest.TestCase):
-    """v3.6.5 版本号同步护栏：__version__ / docstring 更新日志。"""
+    """v3.7.0 版本号同步护栏：__version__ / docstring 更新日志。"""
 
-    def test_version_is_3_6_5(self):
-        self.assertEqual(mod.__version__, "3.6.5")
+    def test_version_is_3_7_0(self):
+        self.assertEqual(mod.__version__, "3.7.0")
 
-    def test_docstring_changelog_has_3_6_5(self):
-        self.assertIn("v3.6.5", mod.__doc__)
+    def test_docstring_changelog_has_3_7_0(self):
+        self.assertIn("v3.7.0", mod.__doc__)
         self.assertIn("退出码", mod.__doc__)
 
 
@@ -1076,8 +1077,8 @@ class TestCbzPageOrderNatsort(unittest.TestCase):
         self.assertEqual(self._changed(), ["p003.png"])
 
     def test_pages_name_glob_no_empty_hit_raises(self):
-        # glob 零命中 → 报错终止（与子串筛页空命中语义一致）
-        with self.assertRaises(SystemExit):
+        # glob 零命中 → 本文件失败（与子串筛页空命中语义一致），不中断整批
+        with self.assertRaises(mod.PagesEmptyError):
             mod._rewrite_cbz_images(
                 self.cbz, [("flip", "both")],
                 pages_expr=parse_pages_expr(["name=zzz_*"]))
@@ -1090,11 +1091,11 @@ class TestCbzPageOrderNatsort(unittest.TestCase):
         self.assertIn("p002.png", r.stdout)   # 命中文件名入清单
         self.assertEqual(self._changed(), []) # dry-run 不改文件
 
-    def test_pages_filter_empty_hit_aborts(self):
-        # 筛选词空命中 → 报错终止（非零退出）
+    def test_pages_filter_empty_hit_counts_failure(self):
+        # 筛选词空命中 → 本文件计失败，退出码 1（不再 sys.exit 打断批量）
         r = _run_cli(str(self.cbz), "--img-edit", "flip=both",
                      "--pages", "name=zzz_no_match")
-        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
 
     def test_pages_name_exact_match(self):
         # name== 精确匹配整个文件名（含扩展名，不区分大小写）
@@ -1104,8 +1105,8 @@ class TestCbzPageOrderNatsort(unittest.TestCase):
         self.assertEqual(self._changed(), ["p003.png"])
 
     def test_pages_name_exact_ignores_substr(self):
-        # name== 不做子串：p1 是 p003 的父串，但文件名 p1 不是完整文件名 → 空命中报错终止
-        with self.assertRaises(SystemExit):
+        # name== 不做子串：p1 是 p003 的父串，但文件名 p1 不是完整文件名 → 空命中本文件失败
+        with self.assertRaises(mod.PagesEmptyError):
             mod._rewrite_cbz_images(
                 self.cbz, [("flip", "both")], pages_expr=parse_pages_expr(["name==p1"]))
         self.assertEqual(self._changed(), [])
@@ -1204,15 +1205,14 @@ class TestUnpackSafety(unittest.TestCase):
             self.assertEqual(leftovers, [], "失败解包不应残留临时目录")
 
     def test_pages_empty_hit_leaves_no_output_dir(self):
-        """--pages 全部越界空命中：sys.exit(2) 且不残留输出目录。"""
+        """--pages 全部越界空命中：本文件失败且不残留输出目录。"""
         with tempfile.TemporaryDirectory() as td:
             d = Path(td)
             cbz = self._make_cbz(d)
             out_root = d / "out"
             out_root.mkdir()
-            with self.assertRaises(SystemExit) as cm:
+            with self.assertRaises(mod.PagesEmptyError):
                 mod.unpack_ebook(cbz, out_root, pages_expr=parse_pages_expr(["99"]))
-            self.assertEqual(cm.exception.code, 2, "空命中应退出 2")
             self.assertFalse((out_root / "vol_cbz").exists(),
                              "空命中不应残留最终输出目录")
 
@@ -1335,6 +1335,124 @@ class TestExtractPathEscape(unittest.TestCase):
             (d / "outside.png").write_bytes(self.PNG1X1)
             got = mod._resolve_toc_href_to_image(anchor, "../outside.png", anchor)
             self.assertIsNone(got, "越界目录 href 不得解析为图片")
+
+
+class TestReviewFixes(unittest.TestCase):
+    """代码评审后新增行为：超时中止、分页失败不中断、元数据同步、清理与边界。"""
+
+    def test_reserved_windows_names_sanitized(self):
+        for name in ("CON", "nul", "COM1", "LPT9", "aux.txt"):
+            self.assertTrue(mod.sanitize_filename_component(name).startswith("_"), name)
+
+    def test_exth_truncated_header_keeps_parsed_fields(self):
+        import struct
+        head = bytearray(61)
+        head[20:24] = b"EXTH"
+        head[28:32] = struct.pack(">I", 3)
+        pos = 32
+        for type_id, length, text in ((100, 13, b"Titus"), (503, 14, b"Title!")):
+            head[pos:pos + 4] = struct.pack(">I", type_id)
+            head[pos + 4:pos + 8] = struct.pack(">I", length)
+            head[pos + 8:pos + 8 + len(text)] = text
+            pos += length
+        head[pos:pos + 2] = b"\x03\xe7"  # 第三条记录头被截断
+        with tempfile.TemporaryDirectory() as td:
+            p = Path(td) / "t.mobi"
+            p.write_bytes(head)
+            meta = mod.read_exth_metadata(p)
+        self.assertEqual(meta.get("author"), "Titus")
+        self.assertEqual(meta.get("title"), "Title!")
+
+    def test_comicinfo_page_refs_updated_after_format_change(self):
+        with tempfile.TemporaryDirectory() as td:
+            cbz = Path(td) / "vol.cbz"
+            png = io.BytesIO()
+            Image.new("RGB", (8, 8), "white").save(png, format="PNG")
+            with zipfile.ZipFile(cbz, "w") as z:
+                z.writestr("001.png", png.getvalue())
+                z.writestr("ComicInfo.xml",
+                           '<?xml version="1.0"?><ComicInfo><PageCount>1</PageCount>'
+                           '<Pages><Page Image="001.png"/></Pages></ComicInfo>')
+            edited, total = mod._rewrite_cbz_images(cbz, parse_img_edit(["format=jpeg"]))
+            self.assertEqual((edited, total), (1, 1))
+            with zipfile.ZipFile(cbz) as z:
+                self.assertIn("001.jpg", z.namelist())
+                self.assertIn(b'Image="001.jpg"', z.read("ComicInfo.xml"))
+
+    def test_unpack_mobi_cleans_parent_temp_dir(self):
+        base = Path(tempfile.mkdtemp(prefix="probe_unpack_"))
+        self.addCleanup(lambda: __import__("shutil").rmtree(base, ignore_errors=True))
+        src = base / "book.mobi"
+        src.write_bytes(b"fake")
+        created: list[Path] = []
+
+        def fake_extract(_path):
+            td = Path(tempfile.mkdtemp(prefix="mobi_extract_", dir=str(base)))
+            created.append(td)
+            for sub in ("mobi7", "mobi8"):
+                d = td / sub
+                d.mkdir()
+                (d / "001.jpg").write_bytes(b"jpg")
+            return str(td), None
+
+        original = mod.mobi
+        mod.mobi = types.SimpleNamespace(extract=fake_extract)
+        try:
+            mod.unpack_ebook(src, base / "out", prefer="auto")
+        finally:
+            mod.mobi = original
+        self.assertTrue(created)
+        self.assertFalse(created[0].exists(), "mobi.extract 的父临时目录必须清理")
+        self.assertTrue((base / "out" / "book_mobi" / "001.jpg").exists())
+
+    def test_timeout_daemon_thread_does_not_delay_exit(self):
+        code = (
+            "import importlib.util,time;"
+            f"spec=importlib.util.spec_from_file_location('m','{MAIN}');"
+            "m=importlib.util.module_from_spec(spec);spec.loader.exec_module(m);"
+            "print(m.run_with_timeout(time.sleep,1,5))"
+        )
+        start = time.perf_counter()
+        r = subprocess.run([sys.executable, "-c", code], capture_output=True,
+                           encoding="utf-8", errors="replace")
+        elapsed = time.perf_counter() - start
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("(True, None)", r.stdout)
+        self.assertLess(elapsed, 3.5, "超时后进程退出不应等待残留线程")
+
+    def test_abort_event_blocks_late_write(self):
+        import threading
+        with tempfile.TemporaryDirectory() as td:
+            target = Path(td) / "late.txt"
+
+            def late_write(path, abort_event=None):
+                time.sleep(0.4)
+                if abort_event is not None and abort_event.is_set():
+                    return
+                path.write_text("late")
+
+            event = threading.Event()
+            timed_out, _ = mod.run_with_timeout(late_write, 0.1,
+                                                target, abort_event=event)
+            self.assertTrue(timed_out)
+            event.set()
+            time.sleep(0.6)
+            self.assertFalse(target.exists(), "中止后晚到的结果不得落盘")
+
+    def test_pages_empty_counts_failure_for_every_cbz(self):
+        with tempfile.TemporaryDirectory() as td:
+            d = Path(td)
+            for name in ("a.cbz", "b.cbz"):
+                png = io.BytesIO()
+                Image.new("RGB", (4, 4), "white").save(png, format="PNG")
+                with zipfile.ZipFile(d / name, "w") as z:
+                    z.writestr("001.png", png.getvalue())
+            r = _run_cli(str(d), "--img-edit", "flip=both", "--pages", "name=zzz")
+            output = r.stdout + r.stderr
+            self.assertEqual(r.returncode, 1, output)
+            self.assertIn("a.cbz", output)
+            self.assertIn("b.cbz", output)
+
 
 
 if __name__ == "__main__":
