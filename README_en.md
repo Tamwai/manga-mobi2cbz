@@ -6,7 +6,7 @@ Convert DRM-free MOBI / AZW / AZW3 / EPUB manga ebooks into standard CBZ comic p
 
 > **Note:** Only DRM-free files are supported. Store-encrypted ebooks cannot be parsed and will never be silently converted into empty CBZ files.
 
-## What it does
+## Features
 
 - **Batch conversion** — a single file, a directory (recursive), or a glob path; supports `.mobi` / `.azw` / `.azw3` / `.epub`
 - **Correct reading order** — extracts images in EPUB OPF spine order, falling back to natural filename sorting when no OPF exists; `10.jpg` never sorts before `2.jpg`
@@ -30,13 +30,13 @@ pip install mobi          # required
 pip install pillow tqdm   # optional: image pipeline / progress bar (falls back gracefully)
 ```
 
-### Convert one book
+### Convert a single file
 
 ```bash
 python manga-mobi2cbz.py "D:\ComicsLibrary\Vol.01.mobi"
 ```
 
-### Convert a whole library
+### Batch conversion
 
 ```bash
 python manga-mobi2cbz.py "D:\ComicsLibrary"
@@ -44,7 +44,7 @@ python manga-mobi2cbz.py "D:\ComicsLibrary"
 
 Recursively finds all `.mobi` / `.azw` / `.azw3` / `.epub` files. Add `--top-only` for the top level only. Glob paths work too, e.g. `"D:\Comics\Vol*\*.epub"`, and `.` means the current directory.
 
-### Preview before converting
+### Dry-run preview
 
 ```bash
 python manga-mobi2cbz.py "D:\ComicsLibrary" --dry-run
@@ -52,9 +52,9 @@ python manga-mobi2cbz.py "D:\ComicsLibrary" --dry-run
 
 Only scans and prints the plan — no unpacking, packing, or output directories.
 
-## Common tasks
+## Typical usage
 
-### Where output goes
+### Output location
 
 ```bash
 # Default: CBZ next to the source ebook
@@ -70,14 +70,14 @@ python manga-mobi2cbz.py "D:\ComicsLibrary" --output-dir "E:\CBZ_Output" --flatt
 
 `--flatten` requires `--output-dir`. Flat mode skips same-name files unless `--overwrite` is given.
 
-### Existing CBZ files
+### Overwrite and resume policy
 
 - Valid target already present → skipped (SKIP)
 - Source newer than target, or target damaged → reconverted automatically
 - Want to force a rebuild → `--overwrite`
 - Delete the source after a successful conversion → `--delete` (never applied to failed or skipped files)
 
-### Pick or drop images
+### Page selection and image filtering
 
 ```bash
 # Only pages 1-3, 5, and 7 through the last page
@@ -95,7 +95,7 @@ python manga-mobi2cbz.py "Vol.01.mobi" --drop small=0.4,gif,res<200
 
 Pages are 1-based. `--pages` locks the page set first, then `--drop` filters within it. Filter expressions use `,` for OR, `+` for AND, and a `-` prefix to exclude; `--list-images`, `--drop`, and `--pages` share the same vocabulary. If a filter leaves no images, that file is counted as failed and other files continue.
 
-### Fix images, compress, mark spreads
+### Image processing, compression, and spread marks
 
 ```bash
 # Auto-rotate pages with unusual EXIF orientation
@@ -138,7 +138,7 @@ python manga-mobi2cbz.py "Vol.01.mobi" --no-comicinfo
 
 `--rename` without a value uses the default template: series name plus an automatic volume/chapter marker (`[Vol.x]` / `[Ch.x]` / `[Vol.x][Ch.x]` / `[x]`, connected chapters `話005-006` → `[Ch.5-6]`). Preview with `--dry-run` first. `%description` can be long — pair it with `%subN_M` to take a slice.
 
-### Inspect without converting
+### Inspection modes
 
 ```bash
 # Sample one book's metadata / structure / images / resolution / DRM / TOC
@@ -161,7 +161,7 @@ python manga-mobi2cbz.py "D:\ComicsLibrary" --repack
 
 `--inspect` samples one ebook by default; `--inspect all` checks every file. A DRM marker is informational — if images can still be extracted the book is reported as readable with a `drm` marker. Inspection and listing modes never write a CBZ. `--unpack` preserves the full mobi structure; `--repack` carries over the directory's ComicInfo.xml or generates a basic one.
 
-### For scripts and pipelines
+### Automation integration
 
 ```bash
 # One compact JSON line on stdout; human-readable hints on stderr
@@ -304,7 +304,7 @@ Add `--dry-run` to `--pages`, `--img-edit`, or `--rename` — nothing is written
 ## Limitations
 
 - DRM-encrypted ebooks are unsupported. They are reported and skipped; remove DRM yourself before converting
-- A file exceeding `--timeout` is skipped and counted as failed, and late results never write to the target. A blocked unpacking thread cannot be killed mid-call; it is discarded when the process exits, and its temporary directory may remain in the system temp folder
+- A file exceeding `--timeout` is skipped and counted as failed, and late results never write to the target. Temporary directories created during unpacking are reclaimed by the program itself; any directory that could not be deleted immediately due to file locks is removed automatically on the next start
 - Animated GIFs are not edited frame by frame and are kept as-is
 - `--img-edit grayscale` converts to grayscale and saves as RGB with equal channels, not as a single-channel grayscale image
 

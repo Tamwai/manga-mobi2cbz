@@ -138,6 +138,17 @@ manga-mobi2cbz — 将 mobi/azw/azw3/epub 电子书漫画文件批量转换为 c
 要求: Python 3.10+
 
 更新日志:
+    v3.7.1 (2026-12-08)
+        - 修复：超时后临时目录残留——限时任务期间把 tempfile.tempdir 重定向
+          到专属 scratch 目录（mobi.extract 内部的 mkdtemp 必落在其中），
+          超时后由主线程统一删除，不再依赖被丢弃工作线程的 finally；
+          Windows 文件占用导致删除失败时登记至清理队列（系统临时目录下
+          m2c_cleanup_queue.jsonl），程序下次启动自动重试清理
+        - 变更：超时后先置位 abort_event 并短暂等待工作线程协作退出，
+          降低 Windows 文件占用概率；四语超时提示同步改为
+          「临时目录已清理；个别被占用的目录将在下次启动时清除」
+        - 文档：三语 README 措辞书面化，章节标题与描述对齐技术文档风格，
+          使用限制中的临时目录描述同步更新；三语 CHANGELOG 移除尾注
     v3.7.0 (2026-12-08)
         - 变更：分页筛选零命中不再中断整批任务，该文件计失败、其他文件继续
         - 变更：单文件超时改用可丢弃的后台线程，进程退出不再等待卡死任务，
@@ -849,7 +860,7 @@ manga-mobi2cbz — 将 mobi/azw/azw3/epub 电子书漫画文件批量转换为 c
           EOCD + testzip 完整性校验、失败清理半成品
 """
 
-__version__ = "3.7.0"
+__version__ = "3.7.1"
 
 SCRIPT_NAME = "manga-mobi2cbz"
 
@@ -1113,7 +1124,7 @@ LANGUAGES = {
         "inspect_mode.all": "检查全部 {count} 个有效电子书文件...\n",
         "inspect_mode.random": "随机抽查 1/{total} 个文件...\n",
         "inspect_mode.timeout": "  [超时] {name}: 检查超过 {seconds} 秒，已跳过（计入失败）",
-        "inspect_mode.timeout_residue": "  [提示] 检查超时，解压临时目录可能残留，请手动清理",
+        "inspect_mode.timeout_residue": "  [提示] 检查超时，临时目录已清理；个别被占用的目录将在下次启动时清除",
         "inspect_mode.ctrl_c": "\n检测到 Ctrl+C，中断检查，输出当前进度汇总：",
         "inspect_mode.random_note": "[检查] 抽查 1/{total}（随机），全部查看请加 --inspect-all",
         "inspect_mode.summary": "[检查] 检查完成: 共 {total} 个, 正常 {ok}, 魔数非法 {invalid}, DRM标记 {drm}, 疑似DRM/无图 {noimg}, 解包超时 {timeout}, 共耗时 {elapsed}s",
@@ -1135,7 +1146,7 @@ LANGUAGES = {
         "run.stale_tmp": "  [提示] 发现 {count} 个上次中断/异常残留的 *.cbz.tmp 半成品，请确认后手动清理（不自动删除）",
         "run.start": "开始转换 {count} 个文件...\n",
         "run.timeout": "  [超时] {name}: 转换超过 {seconds} 秒，已跳过（计入失败）",
-        "run.timeout_residue": "  [提示] 转换超时，底层解压线程可能残留，大量超时建议重启脚本",
+        "run.timeout_residue": "  [提示] 转换超时，临时目录已清理；个别被占用的目录将在下次启动时清除",
         "run.error": "  [错误] {name}: 修正失败: {err}",
         "run.elapsed": "  [耗时] {name}: {seconds} 秒",
         "rename.preview": "  [重命名] {old} -> {new}",
@@ -1473,7 +1484,7 @@ LANGUAGES = {
         "inspect_mode.all": "檢查全部 {count} 個有效電子書檔案...\n",
         "inspect_mode.random": "隨機抽查 1/{total} 個檔案...\n",
         "inspect_mode.timeout": "  [逾時] {name}: 檢查超過 {seconds} 秒，已跳過（計入失敗）",
-        "inspect_mode.timeout_residue": "  [提示] 檢查逾時，解壓臨時目錄可能殘留，請手動清理",
+        "inspect_mode.timeout_residue": "  [提示] 檢查逾時，暫存目錄已清理；少數被佔用的目錄將在下次啟動時清除",
         "inspect_mode.ctrl_c": "\n偵測到 Ctrl+C，中斷檢查，輸出目前進度彙總：",
         "inspect_mode.random_note": "[檢查] 抽查 1/{total}（隨機），全部查看請加 --inspect-all",
         "inspect_mode.summary": "[檢查] 檢查完成: 共 {total} 個, 正常 {ok}, 魔數非法 {invalid}, DRM標記 {drm}, 疑似DRM/無圖 {noimg}, 解包逾時 {timeout}, 共耗時 {elapsed}s",
@@ -1553,7 +1564,7 @@ LANGUAGES = {
         "run.stale_tmp": "  [提示] 發現 {count} 個上次中斷/異常殘留的 *.cbz.tmp 半成品，請確認後手動清理（不自動刪除）",
         "run.start": "開始轉換 {count} 個檔案...\n",
         "run.timeout": "  [逾時] {name}: 轉換超過 {seconds} 秒，已跳過（計入失敗）",
-        "run.timeout_residue": "  [提示] 轉換逾時，底層解壓執行緒可能殘留，大量逾時建議重啟腳本",
+        "run.timeout_residue": "  [提示] 轉換逾時，暫存目錄已清理；少數被佔用的目錄將在下次啟動時清除",
         "run.error": "  [錯誤] {name}: 修正失敗: {err}",
         "run.elapsed": "  [耗時] {name}: {seconds} 秒",
         "rename.preview": "  [重新命名] {old} -> {new}",
@@ -1891,7 +1902,7 @@ LANGUAGES = {
         "inspect_mode.all": "Inspecting all {count} valid ebook files...\n",
         "inspect_mode.random": "Randomly inspecting 1/{total} file(s)...\n",
         "inspect_mode.timeout": "  [Timeout] {name}: inspection exceeded {seconds}s, skipped (counted as failed)",
-        "inspect_mode.timeout_residue": "  [Hint] Inspection timed out; the extracted temp directory may be left behind, please clean it up manually",
+        "inspect_mode.timeout_residue": "  [Hint] Inspection timed out; temporary files have been cleaned up, any still in use will be removed on next start",
         "inspect_mode.ctrl_c": "\nCtrl+C detected, inspection interrupted; showing current progress summary:",
         "inspect_mode.random_note": "[Inspect] Sampled 1/{total} (random); add --inspect-all to check all",
         "inspect_mode.summary": "[Inspect] Done: {total} files, ok {ok}, invalid magic {invalid}, DRM-flagged {drm}, suspected DRM/no image {noimg}, extraction timeout {timeout}, total {elapsed}s",
@@ -1913,7 +1924,7 @@ LANGUAGES = {
         "run.stale_tmp": "  [Hint] Found {count} leftover *.cbz.tmp partial file(s) from a previous interrupted/abnormal run; please review and clean them manually (not auto-deleted)",
         "run.start": "Converting {count} files...\n",
         "run.timeout": "  [Timeout] {name}: conversion exceeded {seconds}s, skipped (counted as failed)",
-        "run.timeout_residue": "  [Hint] Conversion timed out; the underlying extraction thread may be left behind, restart the script if many timeouts occur",
+        "run.timeout_residue": "  [Hint] Conversion timed out; temporary files have been cleaned up, any still in use will be removed on next start",
         "run.error": "  [Error] {name}: image edit failed: {err}",
         "run.elapsed": "  [Elapsed] {name}: {seconds} s",
         "rename.preview": "  [Rename] {old} -> {new}",
@@ -2251,7 +2262,7 @@ LANGUAGES = {
         "inspect_mode.all": '全 {count} ファイルの有効な電子書籍を検査しています...\n',
         "inspect_mode.random": '1/{total} ファイルをランダムに検査しています...\n',
         "inspect_mode.timeout": '  [タイムアウト] {name}: 検査が {seconds} 秒を超えたためスキップ（失敗に計上）',
-        "inspect_mode.timeout_residue": '  [ヒント] 検査がタイムアウトしました。展開された一時ディレクトリが残っている可能性があります。手動でクリーンアップしてください',
+        "inspect_mode.timeout_residue": '  [ヒント] 検査がタイムアウトしました。一時ディレクトリは削除済みです。使用中で削除できなかったものは次回起動時に削除されます',
         "inspect_mode.ctrl_c": '\nCtrl+C を検出、検査を中断し現在の進捗サマリーを表示：',
         "inspect_mode.random_note": '[検査] 1/{total} をサンプリング（ランダム）、全件は --inspect-all を追加',
         "inspect_mode.summary": '[検査] 検査完了: 計 {total} 件, 正常 {ok}, マジック不正 {invalid}, DRM マーク {drm}, DRM 疑い/画像なし {noimg}, 解凍タイムアウト {timeout}, 合計 {elapsed}s',
@@ -2273,7 +2284,7 @@ LANGUAGES = {
         "run.stale_tmp": "  [ヒント] 前回の中断・異常で残った不完全な一時ファイル *.cbz.tmp が {count} 個あります。確認後手動で削除してください（自動削除はしません）",
         "run.start": '{count} ファイルの変換を開始...\n',
         "run.timeout": '  [タイムアウト] {name}: 変換が {seconds} 秒を超えたためスキップ（失敗に計上）',
-        "run.timeout_residue": '  [ヒント] 変換がタイムアウトしました。基盤の展開スレッドが残っている可能性があります。多数発生時はスクリプトを再起動してください',
+        "run.timeout_residue": '  [ヒント] 変換がタイムアウトしました。一時ディレクトリは削除済みです。使用中で削除できなかったものは次回起動時に削除されます',
         "run.error": '  [エラー] {name}: 修正失敗: {err}',
         "run.elapsed": '  [経過時間] {name}: {seconds} 秒',
         "rename.preview": '  [リネーム] {old} -> {new}',
@@ -2566,6 +2577,70 @@ class PagesEmptyError(ValueError):
     """分页筛选零命中：按文件计入失败，不中断整批任务。"""
 
 
+# 限时任务的临时目录圈养：mobi.extract 内部调用 tempfile.mkdtemp(prefix="mobiex")，
+# 但把路径留到函数返回才交出；一旦卡在 unpackBook，调用方无从得知该删哪个目录。
+# 限时执行期间把 tempfile.tempdir 指向本工具专属 scratch，其创建的目录必在其中，
+# 超时后由主线程统一删除，不再依赖被丢弃工作线程的 finally。
+_SCRATCH_PREFIX = "m2c_task_"
+_CLEANUP_QUEUE = "m2c_cleanup_queue.jsonl"
+
+
+def _cleanup_queue_path() -> Path:
+    """遗留目录登记文件，放在系统临时目录根下（与 scratch 同层）。"""
+    return Path(tempfile.gettempdir()) / _CLEANUP_QUEUE
+
+
+def _queue_cleanup(path: Path) -> None:
+    """登记暂时删不掉的 scratch（Windows 文件占用），供下次启动重试。"""
+    try:
+        with _cleanup_queue_path().open("a", encoding="utf-8") as f:
+            f.write(json.dumps({"path": str(path), "ts": time.time()},
+                               ensure_ascii=False) + "\n")
+    except OSError:
+        pass
+
+
+def cleanup_pending_scratch() -> None:
+    """程序启动时重试清理上次遗留的 scratch；只删本工具创建的目录。"""
+    q = _cleanup_queue_path()
+    if not q.exists():
+        return
+    try:
+        lines = q.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return
+    temp_root = Path(tempfile.gettempdir()).resolve()
+    kept: list[str] = []
+    for line in lines:
+        try:
+            p = Path(json.loads(line)["path"])
+        except (ValueError, KeyError, TypeError):
+            continue
+        # 安全边界：只处理系统临时目录下、本工具前缀命名的目录
+        if not p.name.startswith(_SCRATCH_PREFIX) or p.parent.resolve() != temp_root:
+            kept.append(line)
+            continue
+        if p.exists():
+            shutil.rmtree(p, ignore_errors=True)
+        if p.exists():
+            kept.append(line)
+    try:
+        if kept:
+            q.write_text("\n".join(kept) + "\n", encoding="utf-8")
+        else:
+            q.unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
+def _cleanup_task_scratch(scratch: Path) -> None:
+    try:
+        shutil.rmtree(scratch)
+    except OSError:
+        # 残留工作线程仍占用文件时，登记路径供下次启动重试
+        _queue_cleanup(scratch)
+
+
 def run_with_timeout(func, timeout: float, *args, abort_event: threading.Event | None = None, **kwargs):
     """在 daemon 工作线程中执行 func；返回 (timed_out, result) 二元组：
     超时 → (True, None)，正常 → (False, func 的返回值)。
@@ -2573,8 +2648,8 @@ def run_with_timeout(func, timeout: float, *args, abort_event: threading.Event |
     timeout <= 0 时不限制，直接在当前线程执行。
     工作线程设为 daemon，进程退出时不再等待卡死的解包任务；超时后调用方
     应设置 abort_event，func 在落盘前检查该事件，避免晚到的结果覆盖汇总。
-    注意：Python 线程无法强制杀死阻塞中的 C 调用，超时后线程在进程结束前
-    仍会占用内存 / IO；被丢弃线程留下的临时目录可能留在系统临时目录。"""
+    执行期间把临时目录圈到专属 scratch，无论超时与否都由主线程负责清理，
+    不再把临时目录残留交给被丢弃的工作线程。"""
     if timeout <= 0:
         return False, func(*args, **kwargs)
     if abort_event is not None:
@@ -2591,14 +2666,31 @@ def run_with_timeout(func, timeout: float, *args, abort_event: threading.Event |
         except BaseException as exc:  # 子线程异常需原样抛回主线程
             box["error"] = exc
 
-    th = threading.Thread(target=_target, daemon=True)
-    th.start()
-    th.join(timeout)
-    if th.is_alive():
-        return True, None
-    if "error" in box:
-        raise box["error"]
-    return False, box["value"]
+    scratch: Path | None = None
+    old_tempdir = tempfile.tempdir
+    try:
+        try:
+            scratch = Path(tempfile.mkdtemp(prefix=_SCRATCH_PREFIX))
+            tempfile.tempdir = str(scratch)
+        except OSError:
+            # 圈养失败不影响主流程（退回系统临时目录，仍由各链路 finally 清理）
+            scratch = None
+        th = threading.Thread(target=_target, daemon=True)
+        th.start()
+        th.join(timeout)
+        if th.is_alive():
+            if abort_event is not None:
+                abort_event.set()
+            # 给协作式中止一点时间，能停则停，减少 Windows 上的文件占用
+            th.join(0.2)
+            return True, None
+        if "error" in box:
+            raise box["error"]
+        return False, box["value"]
+    finally:
+        tempfile.tempdir = old_tempdir
+        if scratch is not None:
+            _cleanup_task_scratch(scratch)
 
 # 全局输出控制：--quiet 抑制 info 输出，--log 将输出同时写入文件，
 # --short-summary 精简汇总（不逐条罗列成功/跳过文件路径），
@@ -7043,6 +7135,7 @@ def _emit_list_json(records: list, total_elapsed: float) -> None:
 
 def main():
     """入口：统一捕获顶层异常，崩溃堆栈经 emit 输出到控制台与日志"""
+    cleanup_pending_scratch()
     try:
         _main()
     except KeyboardInterrupt:

@@ -678,13 +678,13 @@ class TestInspectJsonFormats(unittest.TestCase):
 
 
 class TestVersionGuard(unittest.TestCase):
-    """v3.7.0 版本号同步护栏：__version__ / docstring 更新日志。"""
+    """v3.7.1 版本号同步护栏：__version__ / docstring 更新日志。"""
 
-    def test_version_is_3_7_0(self):
-        self.assertEqual(mod.__version__, "3.7.0")
+    def test_version_is_3_7_1(self):
+        self.assertEqual(mod.__version__, "3.7.1")
 
-    def test_docstring_changelog_has_3_7_0(self):
-        self.assertIn("v3.7.0", mod.__doc__)
+    def test_docstring_changelog_has_3_7_1(self):
+        self.assertIn("v3.7.1", mod.__doc__)
         self.assertIn("退出码", mod.__doc__)
 
 
@@ -1452,6 +1452,81 @@ class TestReviewFixes(unittest.TestCase):
             self.assertEqual(r.returncode, 1, output)
             self.assertIn("a.cbz", output)
             self.assertIn("b.cbz", output)
+
+    def test_timeout_scratch_confined_and_cleaned(self):
+        """超时后：工作线程内 mkdtemp 的目录必须落在 scratch 内并被主线程清理。"""
+        made: list = []
+
+        def blocking(box):
+            import tempfile as _tf
+            box.append(Path(_tf.mkdtemp(prefix="mobiex_probe_")))
+            time.sleep(5)
+
+        old_tempdir = mod.tempfile.tempdir
+        try:
+            timed_out, _ = mod.run_with_timeout(blocking, 0.2, made)
+        finally:
+            mod.tempfile.tempdir = old_tempdir
+        self.assertTrue(timed_out)
+        self.assertEqual(len(made), 1, "工作线程应已创建临时目录")
+        self.assertTrue(made[0].parent.name.startswith(mod._SCRATCH_PREFIX),
+                        "临时目录必须圈养在专用 scratch 下")
+        self.assertFalse(made[0].exists(), "超时后主线程必须清理 scratch 全树")
+        self.assertEqual(mod.tempfile.tempdir, old_tempdir, "tempdir 全局必须恢复")
+
+    def test_normal_run_scratch_cleaned(self):
+        """正常完成时 scratch 也要清理，不留空目录。"""
+        made: list = []
+
+        def quick(box):
+            import tempfile as _tf
+            box.append(Path(_tf.mkdtemp(prefix="mobiex_ok_")))
+            return "done"
+
+        timed_out, result = mod.run_with_timeout(quick, 5, made)
+        self.assertFalse(timed_out)
+        self.assertEqual(result, "done")
+        self.assertFalse(made[0].exists(), "正常路径 scratch 同样应清理")
+
+    def test_scratch_delete_fail_enqueues_for_next_start(self):
+        """删除失败（文件占用）时登记队列；恢复后启动清理能删干净并清空队列。"""
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as td:
+            q = Path(td) / "q.jsonl"
+            scratch = Path(td) / "m2c_task_busy"
+            scratch.mkdir()
+            (scratch / "leftover.bin").write_bytes(b"x")
+            with mock.patch.object(mod, "_cleanup_queue_path", return_value=q), \
+                 mock.patch.object(mod.shutil, "rmtree", side_effect=OSError("busy")):
+                mod._cleanup_task_scratch(scratch)
+            self.assertTrue(q.exists(), "删除失败时应登记清理队列")
+            with mock.patch.object(mod, "_cleanup_queue_path", return_value=q), \
+                 mock.patch.object(mod.tempfile, "gettempdir", return_value=td):
+                mod.cleanup_pending_scratch()
+            self.assertFalse(scratch.exists(), "下次启动应重试删除成功")
+            self.assertFalse(q.exists(), "清理成功后队列应清空")
+
+    def test_cleanup_pending_scratch_skips_foreign_paths(self):
+        """启动清理只处理本工具前缀的目录，外来路径原样保留。"""
+        import json as _json
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as td:
+            q = Path(td) / "q.jsonl"
+            good = Path(td) / "m2c_task_good"
+            good.mkdir()
+            foreign = Path(td) / "mobiex_other_tool"
+            foreign.mkdir()
+            q.write_text("\n".join(
+                _json.dumps({"path": str(p), "ts": 0}) for p in (good, foreign)
+            ) + "\n", encoding="utf-8")
+            with mock.patch.object(mod, "_cleanup_queue_path", return_value=q), \
+                 mock.patch.object(mod.tempfile, "gettempdir", return_value=td):
+                mod.cleanup_pending_scratch()
+            self.assertFalse(good.exists())
+            self.assertTrue(foreign.exists(), "非本工具目录不得误删")
+            kept = q.read_text(encoding="utf-8").splitlines()
+            self.assertEqual(len(kept), 1)
+            self.assertIn("mobiex_other_tool", kept[0])
 
 
 
