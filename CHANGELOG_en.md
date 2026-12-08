@@ -1,17 +1,5 @@
 # Changelog
 
-Only user-visible changes are recorded here.
-
-## [3.7.1] - 2026-12-08
-
-### Fixed
-
-- Temporary directories created during timed-out conversions or inspections are now reclaimed by the program instead of remaining in the system temp folder; any that could not be deleted immediately due to file locks are removed automatically on the next start
-
-### Documentation
-
-- Three-language README wording formalized with standard technical-documentation section titles and phrasing
-
 ## [3.7.0] - 2026-12-08
 
 ### Changed
@@ -21,6 +9,7 @@ Only user-visible changes are recorded here.
 
 ### Fixed
 
+- Temporary directories created during timed-out conversions or inspections are now reclaimed by the program instead of remaining in the system temp folder; any that could not be deleted immediately due to file locks are removed automatically on the next start
 - ComicInfo.xml page image references are updated after in-place format conversion
 - `--unpack` no longer leaves temporary extraction directories behind for mobi files
 - Output renaming avoids reserved Windows names (CON, NUL, COM1, etc.)
@@ -29,8 +18,8 @@ Only user-visible changes are recorded here.
 
 ### Documentation
 
-- Trilingual READMEs reorganized around user tasks: install, convert, adjust, inspect, and automate
-- Trilingual changelogs now record only user-visible changes
+- Trilingual READMEs reorganized around user tasks and formalized, now covering the standalone executable and a filter-word reference
+- Trilingual changelogs condensed for recent entries with the full history restored from 1.0.0
 
 ## [3.6.5] - 2026-12-08
 

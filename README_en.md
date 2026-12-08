@@ -23,6 +23,21 @@ Convert DRM-free MOBI / AZW / AZW3 / EPUB manga ebooks into standard CBZ comic p
 
 ### Install
 
+**Option 1: standalone executable (no Python required)**
+
+Download the package for your platform from [Releases](https://github.com/Tamwai/manga-mobi2cbz/releases):
+
+- Windows: `manga-mobi2cbz-vX.Y.Z-windows-x64.exe` (or unzip the `.zip`)
+- macOS / Linux: `manga-mobi2cbz-vX.Y.Z-<platform>-x64.tar.gz`, extract and run
+
+Usage is identical to running from source — replace `python manga-mobi2cbz.py` in the examples below with the executable path:
+
+```bash
+manga-mobi2cbz.exe "D://ComicsLibrary"
+```
+
+**Option 2: run from source**
+
 Requires Python 3.10+.
 
 ```bash
@@ -94,6 +109,37 @@ python manga-mobi2cbz.py "Vol.01.mobi" --drop small=0.4,gif,res<200
 ```
 
 Pages are 1-based. `--pages` locks the page set first, then `--drop` filters within it. Filter expressions use `,` for OR, `+` for AND, and a `-` prefix to exclude; `--list-images`, `--drop`, and `--pages` share the same vocabulary. If a filter leaves no images, that file is counted as failed and other files continue.
+
+#### Filter word reference
+
+The complete vocabulary shared by `--pages` / `--drop` / `--list-images`. Chinese and Japanese aliases (e.g. `封面` / `表紙`) and `[bracketed]` forms are also accepted.
+
+| Category    | Word                                            | Meaning                                                                                 |
+| ----------- | ----------------------------------------------- | --------------------------------------------------------------------------------------- |
+| Disposition | `extra`                                         | Images outside the OPF spine                                                            |
+| Mark        | `cover`                                         | Cover image (including auto-inserted)                                                   |
+| Mark        | `double`                                        | Double-page spread mark                                                                 |
+| Mark        | `animated`                                      | Animated GIF                                                                            |
+| Mark        | `thumbnail` / `thumb`                           | Probable thumbnail                                                                      |
+| Mark        | `overscale`                                     | Oversized page                                                                          |
+| Mark        | `rotated_double`                                | Probable rotated spread                                                                 |
+| Mark        | `anom`                                          | Anomalous-size marks (overscale and rotated spread)                                     |
+| Mark        | `inferred`                                      | Inferred marks (rotated spread / thumbnail / cover insertion)                           |
+| Mark        | `filter`                                        | Images dropped by filtering                                                             |
+| Mark        | `append`                                        | Appended images                                                                         |
+| Mark        | `drop`                                          | Images marked as dropped                                                                |
+| Direction   | `landscape` / `portrait` / `square`             | Page orientation                                                                        |
+| Color       | `gray` / `graya` / `rgb` / `rgba` / `index`     | Grayscale / gray+alpha / RGB / RGBA / indexed                                           |
+| Depth       | `8bit` / `16bit` / `24bit` / `32bit`            | By bit depth                                                                            |
+| Format      | `jpg` / `png` / `gif` / `webp` / `bmp` / `tiff` | By image format (`jpeg` equals `jpg`)                                                   |
+| Param       | `small=X`                                       | Probable small image; X is a ratio (0 < X ≤ 1), default 0.5                             |
+| Param       | `orient=X`                                      | EXIF-orientation anomalies; X = 1-8 for exact match, no value selects all               |
+| Param       | `name=KEYWORD`                                  | Filename contains keyword; `*` / `?` act as wildcards                                   |
+| Param       | `name==FILENAME`                                | Exact full-filename match (extension included)                                          |
+| Param       | `res<n` / `res>n`                               | By resolution: `<` matches when either side is below N, `>` when either side is above N |
+| Param       | `size<n` / `size>n`                             | By file size, with `b` / `k` / `m` / `g` suffixes (e.g. `size>1MB`)                     |
+
+A `-` prefix negates a word (e.g. `-gif`); `off` / `no` / `0` / `false` / `none` disables filtering.
 
 ### Image processing, compression, and spread marks
 
@@ -180,63 +226,63 @@ python manga-mobi2cbz.py "D:\ComicsLibrary" --quiet --short-summary --log conver
 
 ### Input and file selection
 
-| Parameter | Description |
-| --- | --- |
-| `target` | Required. An ebook file, a directory of ebooks, or a glob path with `*` / `?`; use `.` for the current directory |
-| `--top-only` | Only files directly in the target directory, no recursion |
-| `--min-size BYTES` | Filter out ebooks smaller than this many bytes; default 1000 without a number, `0` disables |
-| `--ext-priority EXTS` | Which format to keep for same-name files; comma-separated high to low, default `azw3` |
-| `--prefer auto\|mobi7\|mobi8` | Which copy of a dual-directory mobi to keep; default `auto` (mobi8 first, falls back to mobi7) |
-| `--delete` | Delete the source ebook after a successful conversion (default: keep) |
-| `--overwrite` | Force regeneration when the target CBZ exists |
-| `--timeout SECONDS` | Per-file timeout, default 600; `0` = no limit |
-| `--output-dir DIR` | Output directory (auto-created), preserves relative subdirectories by default |
-| `--flatten` | Requires `--output-dir`; flattens all CBZ files into the output root |
+| Parameter                     | Description                                                                                                      |
+| ----------------------------- | ---------------------------------------------------------------------------------------------------------------- |
+| `target`                      | Required. An ebook file, a directory of ebooks, or a glob path with `*` / `?`; use `.` for the current directory |
+| `--top-only`                  | Only files directly in the target directory, no recursion                                                        |
+| `--min-size BYTES`            | Filter out ebooks smaller than this many bytes; default 1000 without a number, `0` disables                      |
+| `--ext-priority EXTS`         | Which format to keep for same-name files; comma-separated high to low, default `azw3`                            |
+| `--prefer auto\|mobi7\|mobi8` | Which copy of a dual-directory mobi to keep; default `auto` (mobi8 first, falls back to mobi7)                   |
+| `--delete`                    | Delete the source ebook after a successful conversion (default: keep)                                            |
+| `--overwrite`                 | Force regeneration when the target CBZ exists                                                                    |
+| `--timeout SECONDS`           | Per-file timeout, default 600; `0` = no limit                                                                    |
+| `--output-dir DIR`            | Output directory (auto-created), preserves relative subdirectories by default                                    |
+| `--flatten`                   | Requires `--output-dir`; flattens all CBZ files into the output root                                             |
 
 ### Images and pages
 
-| Parameter | Description |
-| --- | --- |
-| `--pages PAGES` | Select pages: `5`, `1-3`, `7-*`, comma-mixed; filter words also accepted |
-| `--drop [EXPR]` | Drop extra images or filter by condition; no value = `--drop extra`; repeatable (OR) |
-| `--img-edit EDIT` | Image pipeline, repeatable: `rotate` / `flip` / `grayscale` / `format` / `quality` / `scale` / `trim` / `strip` |
-| `--compress LEVEL` | ZIP compression 0-9; default 0 (store-only) |
-| `--double-page [VALUE]` | Spread detection, threshold 2.0 by default; `off` / `no` / `0` disables |
+| Parameter               | Description                                                                                                     |
+| ----------------------- | --------------------------------------------------------------------------------------------------------------- |
+| `--pages PAGES`         | Select pages: `5`, `1-3`, `7-*`, comma-mixed; filter words also accepted                                        |
+| `--drop [EXPR]`         | Drop extra images or filter by condition; no value = `--drop extra`; repeatable (OR)                            |
+| `--img-edit EDIT`       | Image pipeline, repeatable: `rotate` / `flip` / `grayscale` / `format` / `quality` / `scale` / `trim` / `strip` |
+| `--compress LEVEL`      | ZIP compression 0-9; default 0 (store-only)                                                                     |
+| `--double-page [VALUE]` | Spread detection, threshold 2.0 by default; `off` / `no` / `0` disables                                         |
 
 ### Metadata and naming
 
-| Parameter | Description |
-| --- | --- |
-| `--no-comicinfo` | Do not write ComicInfo.xml |
-| `--setinfo FIELD=VALUE` | Override / add a ComicInfo field, repeatable |
-| `--rename[=TEMPLATE]` | Rename the output CBZ; no value = default template |
-| `--language LANG` | `auto` / `zh-CN` / `zh-TW` / `ja` / `en` |
-| `--no-color` | Disable ANSI colors |
+| Parameter               | Description                                        |
+| ----------------------- | -------------------------------------------------- |
+| `--no-comicinfo`        | Do not write ComicInfo.xml                         |
+| `--setinfo FIELD=VALUE` | Override / add a ComicInfo field, repeatable       |
+| `--rename[=TEMPLATE]`   | Rename the output CBZ; no value = default template |
+| `--language LANG`       | `auto` / `zh-CN` / `zh-TW` / `ja` / `en`           |
+| `--no-color`            | Disable ANSI colors                                |
 
 ### Inspection and modes
 
-| Parameter | Description |
-| --- | --- |
+| Parameter                   | Description                                                        |
+| --------------------------- | ------------------------------------------------------------------ |
 | `--inspect [MODE][,FILTER]` | Inspect mode: `sample` (default) or `all`, with an optional filter |
-| `--inspect-all` | Same as `--inspect all` |
-| `--list-images [FILTER]` | Read-only image list with an optional filter |
-| `--unpack` | Extract only, no conversion |
-| `--repack` | Pack `_cbz` unpacked directories back into CBZ |
-| `--dry-run` | Preview only, no writes |
+| `--inspect-all`             | Same as `--inspect all`                                            |
+| `--list-images [FILTER]`    | Read-only image list with an optional filter                       |
+| `--unpack`                  | Extract only, no conversion                                        |
+| `--repack`                  | Pack `_cbz` unpacked directories back into CBZ                     |
+| `--dry-run`                 | Preview only, no writes                                            |
 
 ### Runtime control
 
-| Parameter | Description |
-| --- | --- |
-| `--quiet` | Show only errors and the final summary |
-| `--short-summary` | Show counts only for successes / skips; failures always list full paths |
-| `--log [FILE]` | Append all output to a log file; auto-named if omitted |
-| `--json` | One compact JSON line on stdout |
-| `--json-out [FILE]` | Write structured results to a JSON file; auto-named if omitted |
-| `--progress auto\|on\|off` | Progress bar policy, default `off`; written to stderr, not the log |
-| `--no-progress` | Same as `--progress off` |
-| `--debug` | Debug logs to stderr |
-| `--version` | Show the version number |
+| Parameter                  | Description                                                             |
+| -------------------------- | ----------------------------------------------------------------------- |
+| `--quiet`                  | Show only errors and the final summary                                  |
+| `--short-summary`          | Show counts only for successes / skips; failures always list full paths |
+| `--log [FILE]`             | Append all output to a log file; auto-named if omitted                  |
+| `--json`                   | One compact JSON line on stdout                                         |
+| `--json-out [FILE]`        | Write structured results to a JSON file; auto-named if omitted          |
+| `--progress auto\|on\|off` | Progress bar policy, default `off`; written to stderr, not the log      |
+| `--no-progress`            | Same as `--progress off`                                                |
+| `--debug`                  | Debug logs to stderr                                                    |
+| `--version`                | Show the version number                                                 |
 
 Compatibility aliases: `--drop-extra` equals `--drop extra`, `--drop-small` equals `--drop small`.
 
@@ -244,16 +290,16 @@ Compatibility aliases: `--drop-extra` equals `--drop extra`, `--drop-small` equa
 
 Parameters that do not apply to a mode are silently ignored.
 
-| Parameter | mobi→cbz conversion | `--unpack` | `--list-images` | `--repack` | CBZ in-place fix |
-| --- | --- | --- | --- | --- | --- |
-| `--img-edit` | Applied before output | Ignored | Ignored | Applied before writing images | In-place re-encode |
-| `--drop` | Filter / drop | Ignored | Ignored (use FILTER for read-only filtering) | Ignored | Ignored |
-| `--pages` | Selected pages only | Keeps selected pages | Ignored | Packs selected pages | Selected pages only |
-| `--double-page` | Writes DoublePage marks | Ignored | Ignored | Existing marks kept with ComicInfo | Ignored |
-| `--rename` | Renames output | Ignored | Ignored | Not applicable | In-place rename |
-| `--setinfo` | ComicInfo override | Ignored | Ignored | Override / generate ComicInfo | In-place ComicInfo edit |
-| `--no-comicinfo` | Not generated | Ignored | Ignored | ComicInfo not carried back | Ignored |
-| `--delete` | Deletes source after success | Ignored | Ignored | Not applicable | Not applicable |
+| Parameter        | mobi→cbz conversion          | `--unpack`           | `--list-images`                              | `--repack`                         | CBZ in-place fix        |
+| ---------------- | ---------------------------- | -------------------- | -------------------------------------------- | ---------------------------------- | ----------------------- |
+| `--img-edit`     | Applied before output        | Ignored              | Ignored                                      | Applied before writing images      | In-place re-encode      |
+| `--drop`         | Filter / drop                | Ignored              | Ignored (use FILTER for read-only filtering) | Ignored                            | Ignored                 |
+| `--pages`        | Selected pages only          | Keeps selected pages | Ignored                                      | Packs selected pages               | Selected pages only     |
+| `--double-page`  | Writes DoublePage marks      | Ignored              | Ignored                                      | Existing marks kept with ComicInfo | Ignored                 |
+| `--rename`       | Renames output               | Ignored              | Ignored                                      | Not applicable                     | In-place rename         |
+| `--setinfo`      | ComicInfo override           | Ignored              | Ignored                                      | Override / generate ComicInfo      | In-place ComicInfo edit |
+| `--no-comicinfo` | Not generated                | Ignored              | Ignored                                      | ComicInfo not carried back         | Ignored                 |
+| `--delete`       | Deletes source after success | Ignored              | Ignored                                      | Not applicable                     | Not applicable          |
 
 ## Output
 
@@ -269,12 +315,12 @@ Exit codes: `0` all successful (including all skipped), `1` some failures, `2` i
 
 `status` values in `--json` / `--json-out`:
 
-| Mode | `status` | Failure detail |
-| --- | --- | --- |
-| Conversion | `ok` / `skip` / `fail` / `timeout` | `reason`: `drm` / `corrupt` / `verify` / `comicinfo` / `no_images` / `pages_empty` / `other` |
-| Inspection | `ok` / `drm` / `invalid` / `noimg` / `timeout` / `fail` | `--json` prints one slim line per file; `--json-out` writes full records (spine / toc / summary) |
-| Modification | `modified` / `nochange` / `fail` | Failure reason in `reason` |
-| Dry run | `will_skip` / `pending` | Every record carries `dry_run: true` |
+| Mode         | `status`                                                | Failure detail                                                                                   |
+| ------------ | ------------------------------------------------------- | ------------------------------------------------------------------------------------------------ |
+| Conversion   | `ok` / `skip` / `fail` / `timeout`                      | `reason`: `drm` / `corrupt` / `verify` / `comicinfo` / `no_images` / `pages_empty` / `other`     |
+| Inspection   | `ok` / `drm` / `invalid` / `noimg` / `timeout` / `fail` | `--json` prints one slim line per file; `--json-out` writes full records (spine / toc / summary) |
+| Modification | `modified` / `nochange` / `fail`                        | Failure reason in `reason`                                                                       |
+| Dry run      | `will_skip` / `pending`                                 | Every record carries `dry_run: true`                                                             |
 
 Common record fields: `source` / `status` / `target` / `reason` / `elapsed_sec`. Conversion records also include `series_source` / `number_source` / `volume_source` / `cover_source` / `dropped_small` / `dropped_filter` / `renamed`.
 

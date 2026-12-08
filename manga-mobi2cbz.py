@@ -138,24 +138,17 @@ manga-mobi2cbz — 将 mobi/azw/azw3/epub 电子书漫画文件批量转换为 c
 要求: Python 3.10+
 
 更新日志:
-    v3.7.1 (2026-12-08)
-        - 修复：超时后临时目录残留——限时任务期间把 tempfile.tempdir 重定向
-          到专属 scratch 目录（mobi.extract 内部的 mkdtemp 必落在其中），
-          超时后由主线程统一删除，不再依赖被丢弃工作线程的 finally；
-          Windows 文件占用导致删除失败时登记至清理队列（系统临时目录下
-          m2c_cleanup_queue.jsonl），程序下次启动自动重试清理
-        - 变更：超时后先置位 abort_event 并短暂等待工作线程协作退出，
-          降低 Windows 文件占用概率；四语超时提示同步改为
-          「临时目录已清理；个别被占用的目录将在下次启动时清除」
-        - 文档：三语 README 措辞书面化，章节标题与描述对齐技术文档风格，
-          使用限制中的临时目录描述同步更新；三语 CHANGELOG 移除尾注
     v3.7.0 (2026-12-08)
         - 变更：分页筛选零命中不再中断整批任务，该文件计失败、其他文件继续
         - 变更：单文件超时改用可丢弃的后台线程，进程退出不再等待卡死任务，
-          超时后晚到的结果不会写入目标
+          超时后晚到的结果不会写入目标；限时任务期间临时目录圈养到专属
+          scratch（m2c_task_*），超时由主线程统一回收，Windows 文件占用
+          删不掉的登记清理队列（m2c_cleanup_queue.jsonl）下次启动重试，
+          四语超时提示同步更新
         - 修复：就地转换图片格式后同步更新 ComicInfo.xml 页面引用
         - 修复：--unpack 解 mobi 后清理临时目录；重命名避开 Windows 保留名
-        - 文档：三语 README 与 CHANGELOG 按用户视角重写
+        - 文档：三语 README 按用户任务重写并书面化，新增可执行文件用法
+          与筛选词速查表；三语 CHANGELOG 补全 1.0.0 起全部历史条目
     v3.6.5 (2026-12-08)
         - 修复：许可证声明不一致——LICENSE 文件误用 AGPL-3.0 文本，现更换
           为 GPL-3.0 官方文本，与代码头 SPDX（GPL-3.0-only）及三语 README
@@ -860,7 +853,7 @@ manga-mobi2cbz — 将 mobi/azw/azw3/epub 电子书漫画文件批量转换为 c
           EOCD + testzip 完整性校验、失败清理半成品
 """
 
-__version__ = "3.7.1"
+__version__ = "3.7.0"
 
 SCRIPT_NAME = "manga-mobi2cbz"
 

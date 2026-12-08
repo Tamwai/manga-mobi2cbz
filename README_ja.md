@@ -23,6 +23,21 @@ DRM フリーの MOBI / AZW / AZW3 / EPUB 漫画をワンコマンドで標準 C
 
 ### インストール
 
+**方法 1: 実行ファイル（Python 不要）**
+
+[Releases](https://github.com/Tamwai/manga-mobi2cbz/releases) からプラットフォームに対応したパッケージをダウンロードしてください:
+
+- Windows: `manga-mobi2cbz-vX.Y.Z-windows-x64.exe`（または `.zip` を解凍して使用）
+- macOS / Linux: `manga-mobi2cbz-vX.Y.Z-<platform>-x64.tar.gz`、解凍して実行
+
+使い方はソース版と同一です。以下の例の `python manga-mobi2cbz.py` を実行ファイルのパスに置き換えてください:
+
+```bash
+manga-mobi2cbz.exe "D://ComicsLibrary"
+```
+
+**方法 2: ソースから実行**
+
 Python 3.10+ が必要です。
 
 ```bash
@@ -94,6 +109,37 @@ python manga-mobi2cbz.py "Vol.01.mobi" --drop small=0.4,gif,res<200
 ```
 
 ページ番号は 1 始まりです。`--pages` でページを確定してから `--drop` で絞り込みます。抽出条件はカンマ = OR、`+` = AND、`-` 接頭辞 = 除外。`--list-images` / `--drop` / `--pages` で同じ語彙を使います。条件に一致する画像が 1 枚も無い場合、そのファイルは失敗として計上され、他のファイルは続行します。
+
+#### 抽出条件語一覧
+
+`--pages` / `--drop` / `--list-images` で共通の語彙一覧です。中国語・日本語の別名（`封面` / `表紙` など）と `[角括弧]` 記法も使えます。
+
+| 区分     | 条件語                                          | 意味                                                                |
+| -------- | ----------------------------------------------- | ------------------------------------------------------------------- |
+| 処置     | `extra`                                         | OPF spine 外の余分な画像                                            |
+| マーク   | `cover`                                         | 表紙（自動補完を含む）                                              |
+| マーク   | `double`                                        | 見開きマーク                                                        |
+| マーク   | `animated`                                      | アニメーション GIF                                                  |
+| マーク   | `thumbnail` / `thumb`                           | 疑似サムネイル                                                      |
+| マーク   | `overscale`                                     | 超大ページ                                                          |
+| マーク   | `rotated_double`                                | 疑似回転見開き                                                      |
+| マーク   | `anom`                                          | 異常サイズマーク（超大ページ・回転見開きを含む）                    |
+| マーク   | `inferred`                                      | 推定マーク（回転見開き / サムネイル / 表紙補完など）                |
+| マーク   | `filter`                                        | フィルタで破棄された画像                                            |
+| マーク   | `append`                                        | 追加画像                                                            |
+| マーク   | `drop`                                          | 破棄マーク付き画像                                                  |
+| 向き     | `landscape` / `portrait` / `square`             | 横向き / 縦向き / 正方形                                            |
+| 色彩     | `gray` / `graya` / `rgb` / `rgba` / `index`     | グレースケール / gray+alpha / RGB / RGBA / インデックス             |
+| 階調     | `8bit` / `16bit` / `24bit` / `32bit`            | ビット深度別                                                        |
+| 形式     | `jpg` / `png` / `gif` / `webp` / `bmp` / `tiff` | 画像形式別（`jpeg` は `jpg` と同等）                                |
+| 引数付き | `small=X`                                       | 疑似小画像。X は比率（0 < X ≤ 1）、省略時 0.5                       |
+| 引数付き | `orient=X`                                      | EXIF 方向異常画像。X = 1〜8 で完全一致、省略時は全異常              |
+| 引数付き | `name=キーワード`                               | ファイル名に含まれれば一致。`*` / `?` はワイルドカード              |
+| 引数付き | `name==ファイル名`                              | 拡張子込みの完全一致                                                |
+| 引数付き | `res<n` / `res>n`                               | 解像度別：`<` は幅または高さが N 未満、`>` は N 超過                |
+| 引数付き | `size<n` / `size>n`                             | ファイルサイズ別。`b` / `k` / `m` / `g` 接尾辞対応（例 `size>1MB`） |
+
+`-` 接頭辞で単語を否定（例 `-gif`）。`off` / `no` / `0` / `false` / `none` でフィルタ無効。
 
 ### 画像処理・圧縮・見開きマーク
 
@@ -180,63 +226,63 @@ python manga-mobi2cbz.py "D:\ComicsLibrary" --quiet --short-summary --log conver
 
 ### 入力とファイル選択
 
-| パラメータ | 説明 |
-| --- | --- |
-| `target` | 必須。電子書籍ファイル、電子書籍を含むディレクトリ、`*` / `?` を含むワイルドカード。カレントは `.` |
-| `--top-only` | 直下のファイルのみ処理し、サブディレクトリへ再帰しない |
-| `--min-size BYTES` | 指定バイト未満を除外。数値省略時 1000、`0` で無効 |
-| `--ext-priority EXTS` | 同名で拡張子だけ異なる場合に残す形式。カンマ区切りで優先度順、デフォルト `azw3` |
-| `--prefer auto\|mobi7\|mobi8` | mobi7 / mobi8 のどちらを残すか。デフォルト `auto`（mobi8 優先、画像が無ければ mobi7） |
-| `--delete` | 変換成功後に元ファイルを削除（デフォルトは保持） |
-| `--overwrite` | 既存 CBZ を強制的に作り直す |
-| `--timeout 秒` | 1 ファイルのタイムアウト秒数。デフォルト 600、`0` は無制限 |
-| `--output-dir DIR` | 出力ディレクトリ（自動作成）、デフォルトで相対サブ構造を保持 |
-| `--flatten` | `--output-dir` と併用、すべての CBZ を出力ルート直下へ |
+| パラメータ                    | 説明                                                                                               |
+| ----------------------------- | -------------------------------------------------------------------------------------------------- |
+| `target`                      | 必須。電子書籍ファイル、電子書籍を含むディレクトリ、`*` / `?` を含むワイルドカード。カレントは `.` |
+| `--top-only`                  | 直下のファイルのみ処理し、サブディレクトリへ再帰しない                                             |
+| `--min-size BYTES`            | 指定バイト未満を除外。数値省略時 1000、`0` で無効                                                  |
+| `--ext-priority EXTS`         | 同名で拡張子だけ異なる場合に残す形式。カンマ区切りで優先度順、デフォルト `azw3`                    |
+| `--prefer auto\|mobi7\|mobi8` | mobi7 / mobi8 のどちらを残すか。デフォルト `auto`（mobi8 優先、画像が無ければ mobi7）              |
+| `--delete`                    | 変換成功後に元ファイルを削除（デフォルトは保持）                                                   |
+| `--overwrite`                 | 既存 CBZ を強制的に作り直す                                                                        |
+| `--timeout 秒`                | 1 ファイルのタイムアウト秒数。デフォルト 600、`0` は無制限                                         |
+| `--output-dir DIR`            | 出力ディレクトリ（自動作成）、デフォルトで相対サブ構造を保持                                       |
+| `--flatten`                   | `--output-dir` と併用、すべての CBZ を出力ルート直下へ                                             |
 
 ### 画像とページ
 
-| パラメータ | 説明 |
-| --- | --- |
-| `--pages PAGES` | ページ指定: `5` / `1-3` / `7-*` / カンマ混在。抽出条件も使用可 |
-| `--drop [EXPR]` | 余分な画像や条件付き画像を破棄。値なし = `--drop extra`、繰り返し指定可（OR） |
-| `--img-edit EDIT` | 画像パイプライン、繰り返し指定可: `rotate` / `flip` / `grayscale` / `format` / `quality` / `scale` / `trim` / `strip` |
-| `--compress LEVEL` | ZIP 圧縮レベル 0-9、デフォルト 0（無圧縮） |
-| `--double-page [VALUE]` | 見開き検出、デフォルト閾値 2.0。`off` / `no` / `0` で無効 |
+| パラメータ              | 説明                                                                                                                  |
+| ----------------------- | --------------------------------------------------------------------------------------------------------------------- |
+| `--pages PAGES`         | ページ指定: `5` / `1-3` / `7-*` / カンマ混在。抽出条件も使用可                                                        |
+| `--drop [EXPR]`         | 余分な画像や条件付き画像を破棄。値なし = `--drop extra`、繰り返し指定可（OR）                                         |
+| `--img-edit EDIT`       | 画像パイプライン、繰り返し指定可: `rotate` / `flip` / `grayscale` / `format` / `quality` / `scale` / `trim` / `strip` |
+| `--compress LEVEL`      | ZIP 圧縮レベル 0-9、デフォルト 0（無圧縮）                                                                            |
+| `--double-page [VALUE]` | 見開き検出、デフォルト閾値 2.0。`off` / `no` / `0` で無効                                                             |
 
 ### メタデータと命名
 
-| パラメータ | 説明 |
-| --- | --- |
-| `--no-comicinfo` | ComicInfo.xml を生成しない |
-| `--setinfo FIELD=VALUE` | ComicInfo フィールドを上書き・追加、繰り返し指定可 |
-| `--rename[=TEMPLATE]` | 出力 CBZ の名前を変更。値なし = デフォルトテンプレート |
-| `--language LANG` | `auto` / `zh-CN` / `zh-TW` / `ja` / `en` |
-| `--no-color` | ANSI カラーを無効化 |
+| パラメータ              | 説明                                                   |
+| ----------------------- | ------------------------------------------------------ |
+| `--no-comicinfo`        | ComicInfo.xml を生成しない                             |
+| `--setinfo FIELD=VALUE` | ComicInfo フィールドを上書き・追加、繰り返し指定可     |
+| `--rename[=TEMPLATE]`   | 出力 CBZ の名前を変更。値なし = デフォルトテンプレート |
+| `--language LANG`       | `auto` / `zh-CN` / `zh-TW` / `ja` / `en`               |
+| `--no-color`            | ANSI カラーを無効化                                    |
 
 ### 確認とモード
 
-| パラメータ | 説明 |
-| --- | --- |
+| パラメータ                  | 説明                                                           |
+| --------------------------- | -------------------------------------------------------------- |
 | `--inspect [MODE][,FILTER]` | 検査モード。`sample`（デフォルト）または `all`、抽出条件付き可 |
-| `--inspect-all` | `--inspect all` と同等 |
-| `--list-images [FILTER]` | 画像一覧を読み取り専用で表示、抽出条件付き可 |
-| `--unpack` | 解凍のみ、変換なし |
-| `--repack` | `_cbz` 解凍ディレクトリを CBZ に戻す |
-| `--dry-run` | 確認のみ、書き込みなし |
+| `--inspect-all`             | `--inspect all` と同等                                         |
+| `--list-images [FILTER]`    | 画像一覧を読み取り専用で表示、抽出条件付き可                   |
+| `--unpack`                  | 解凍のみ、変換なし                                             |
+| `--repack`                  | `_cbz` 解凍ディレクトリを CBZ に戻す                           |
+| `--dry-run`                 | 確認のみ、書き込みなし                                         |
 
 ### 実行制御
 
-| パラメータ | 説明 |
-| --- | --- |
-| `--quiet` | エラーと最終集計のみ表示 |
-| `--short-summary` | 成功・スキップは件数のみ、失敗は常にフルパス |
-| `--log [FILE]` | 全出力をログへ追記、省略時は自動命名 |
-| `--json` | stdout に 1 行のコンパクト JSON |
-| `--json-out [FILE]` | 構造化結果を JSON ファイルへ、省略時は自動命名 |
+| パラメータ                 | 説明                                                                      |
+| -------------------------- | ------------------------------------------------------------------------- |
+| `--quiet`                  | エラーと最終集計のみ表示                                                  |
+| `--short-summary`          | 成功・スキップは件数のみ、失敗は常にフルパス                              |
+| `--log [FILE]`             | 全出力をログへ追記、省略時は自動命名                                      |
+| `--json`                   | stdout に 1 行のコンパクト JSON                                           |
+| `--json-out [FILE]`        | 構造化結果を JSON ファイルへ、省略時は自動命名                            |
 | `--progress auto\|on\|off` | プログレスバー方針、デフォルト `off`。stderr へ書き込み、ログには入らない |
-| `--no-progress` | `--progress off` と同等 |
-| `--debug` | デバッグログを stderr へ |
-| `--version` | バージョン番号を表示 |
+| `--no-progress`            | `--progress off` と同等                                                   |
+| `--debug`                  | デバッグログを stderr へ                                                  |
+| `--version`                | バージョン番号を表示                                                      |
 
 互換エイリアス: `--drop-extra` は `--drop extra`、`--drop-small` は `--drop small` と同等です。
 
@@ -244,16 +290,16 @@ python manga-mobi2cbz.py "D:\ComicsLibrary" --quiet --short-summary --log conver
 
 該当しないモードではパラメータは黙って無視されます。
 
-| パラメータ | mobi→cbz 変換 | `--unpack` | `--list-images` | `--repack` | CBZ その場修正 |
-| --- | --- | --- | --- | --- | --- |
-| `--img-edit` | 出力前に適用 | 無視 | 無視 | 画像書き込み前に適用 | その場再エンコード |
-| `--drop` | フィルタ・破棄 | 無視 | 無視（読み取り専用は FILTER を使用） | 無視 | 無視 |
-| `--pages` | 選択ページのみ | 選択ページのみ残す | 無視 | 選択ページのみパック | 選択ページのみ |
-| `--double-page` | DoublePage マークを書き込み | 無視 | 無視 | ComicInfo を持ち越す際に既存マークを維持 | 無視 |
-| `--rename` | 出力名を変更 | 無視 | 無視 | 該当なし | その場リネーム |
-| `--setinfo` | ComicInfo を上書き | 無視 | 無視 | ComicInfo を上書き・生成 | その場で ComicInfo を編集 |
-| `--no-comicinfo` | 生成しない | 無視 | 無視 | ComicInfo を持ち越さない | 無視 |
-| `--delete` | 成功後に元を削除 | 無視 | 無視 | 該当なし | 該当なし |
+| パラメータ       | mobi→cbz 変換               | `--unpack`         | `--list-images`                      | `--repack`                               | CBZ その場修正            |
+| ---------------- | --------------------------- | ------------------ | ------------------------------------ | ---------------------------------------- | ------------------------- |
+| `--img-edit`     | 出力前に適用                | 無視               | 無視                                 | 画像書き込み前に適用                     | その場再エンコード        |
+| `--drop`         | フィルタ・破棄              | 無視               | 無視（読み取り専用は FILTER を使用） | 無視                                     | 無視                      |
+| `--pages`        | 選択ページのみ              | 選択ページのみ残す | 無視                                 | 選択ページのみパック                     | 選択ページのみ            |
+| `--double-page`  | DoublePage マークを書き込み | 無視               | 無視                                 | ComicInfo を持ち越す際に既存マークを維持 | 無視                      |
+| `--rename`       | 出力名を変更                | 無視               | 無視                                 | 該当なし                                 | その場リネーム            |
+| `--setinfo`      | ComicInfo を上書き          | 無視               | 無視                                 | ComicInfo を上書き・生成                 | その場で ComicInfo を編集 |
+| `--no-comicinfo` | 生成しない                  | 無視               | 無視                                 | ComicInfo を持ち越さない                 | 無視                      |
+| `--delete`       | 成功後に元を削除            | 無視               | 無視                                 | 該当なし                                 | 該当なし                  |
 
 ## 出力結果
 
@@ -269,12 +315,12 @@ python manga-mobi2cbz.py "D:\ComicsLibrary" --quiet --short-summary --log conver
 
 `--json` / `--json-out` の `status` 値:
 
-| モード | `status` | 失敗の詳細 |
-| --- | --- | --- |
-| 変換 | `ok` / `skip` / `fail` / `timeout` | `reason`: `drm` / `corrupt` / `verify` / `comicinfo` / `no_images` / `pages_empty` / `other` |
-| 検査 | `ok` / `drm` / `invalid` / `noimg` / `timeout` / `fail` | `--json` は 1 ファイル 1 行、`--json-out` は全量（spine / toc / summary） |
-| 変更 | `modified` / `nochange` / `fail` | 失敗理由は `reason` |
-| ドライラン | `will_skip` / `pending` | 各レコードに `dry_run: true` |
+| モード     | `status`                                                | 失敗の詳細                                                                                   |
+| ---------- | ------------------------------------------------------- | -------------------------------------------------------------------------------------------- |
+| 変換       | `ok` / `skip` / `fail` / `timeout`                      | `reason`: `drm` / `corrupt` / `verify` / `comicinfo` / `no_images` / `pages_empty` / `other` |
+| 検査       | `ok` / `drm` / `invalid` / `noimg` / `timeout` / `fail` | `--json` は 1 ファイル 1 行、`--json-out` は全量（spine / toc / summary）                    |
+| 変更       | `modified` / `nochange` / `fail`                        | 失敗理由は `reason`                                                                          |
+| ドライラン | `will_skip` / `pending`                                 | 各レコードに `dry_run: true`                                                                 |
 
 共通フィールド: `source` / `status` / `target` / `reason` / `elapsed_sec`。変換モードではさらに `series_source` / `number_source` / `volume_source` / `cover_source` / `dropped_small` / `dropped_filter` / `renamed` を持ちます。
 

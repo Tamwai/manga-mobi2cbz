@@ -23,6 +23,21 @@
 
 ### 安装
 
+**方式一：可执行文件（免安装 Python）**
+
+从 [Releases](https://github.com/Tamwai/manga-mobi2cbz/releases) 下载对应平台的打包文件：
+
+- Windows：`manga-mobi2cbz-vX.Y.Z-windows-x64.exe`（或下载 `.zip` 解压后使用）
+- macOS / Linux：`manga-mobi2cbz-vX.Y.Z-<platform>-x64.tar.gz`，解压后运行
+
+用法与源码方式完全一致，将下文示例中的 `python manga-mobi2cbz.py` 替换为可执行文件路径即可：
+
+```bash
+manga-mobi2cbz.exe "D:\ComicsLibrary"
+```
+
+**方式二：Python 源码运行**
+
 需要 Python 3.10 及以上版本。
 
 ```bash
@@ -94,6 +109,37 @@ python manga-mobi2cbz.py "Vol.01.mobi" --drop small=0.4,gif,res<200
 ```
 
 页码自 1 起。`--pages` 与 `--drop` 为「先选页、后过滤」的先后关系。筛选词以逗号表示「或」、`+` 表示「且」、`-` 前缀表示排除；`--list-images`、`--drop`、`--pages` 共用同一套词表。筛选后无剩余图片时，该文件计为失败，其余文件继续处理。
+
+#### 筛选词速查
+
+`--pages` / `--drop` / `--list-images` 共用的完整词表如下，亦支持中文与日文别名（如 `封面` / `表紙`）及 `[方括号]` 包裹写法。
+
+| 类别 | 筛选词                                          | 说明                                                             |
+| ---- | ----------------------------------------------- | ---------------------------------------------------------------- |
+| 处置 | `extra`                                         | 非 spine 中的冗余图片                                            |
+| 标记 | `cover`                                         | 封面图（含自动补位）                                             |
+| 标记 | `double`                                        | 双页跨幅标记                                                     |
+| 标记 | `animated`                                      | 动画 GIF                                                         |
+| 标记 | `thumbnail` / `thumb`                           | 疑似缩略图                                                       |
+| 标记 | `overscale`                                     | 超大尺寸页                                                       |
+| 标记 | `rotated_double`                                | 疑似旋转跨页                                                     |
+| 标记 | `anom`                                          | 异常尺寸标记（含超大页与旋转跨页）                               |
+| 标记 | `inferred`                                      | 推断性标记（旋转跨页 / 缩略图 / 封面补位等）                     |
+| 标记 | `filter`                                        | 已被筛选丢弃的图片                                               |
+| 标记 | `append`                                        | 追加图片                                                         |
+| 标记 | `drop`                                          | 已标记丢弃的图片                                                 |
+| 方向 | `landscape` / `portrait` / `square`             | 横向 / 纵向 / 方形                                               |
+| 色彩 | `gray` / `graya` / `rgb` / `rgba` / `index`     | 灰度 / 灰度+Alpha / RGB / RGBA / 索引色                          |
+| 位深 | `8bit` / `16bit` / `24bit` / `32bit`            | 按位深筛选                                                       |
+| 格式 | `jpg` / `png` / `gif` / `webp` / `bmp` / `tiff` | 按图片格式筛选（`jpeg` 等价 `jpg`）                              |
+| 带参 | `small=X`                                       | 异常小图；X 为比例（0 < X ≤ 1），无参默认 0.5                    |
+| 带参 | `orient=X`                                      | EXIF 方向异常图；X 取 1-8 精确匹配，无参选全部异常               |
+| 带参 | `name=关键词`                                   | 文件名含关键词即命中；值含 `*` / `?` 时按通配符匹配              |
+| 带参 | `name==文件名`                                  | 整个文件名（含扩展名）完全一致才命中                             |
+| 带参 | `res<n` / `res>n`                               | 按分辨率筛选：`<` 匹配宽或高任一小于 N，`>` 匹配任一大于 N       |
+| 带参 | `size<n` / `size>n`                             | 按文件大小筛选，支持 `b` / `k` / `m` / `g` 后缀（如 `size>1MB`） |
+
+`-` 前缀对单个词取反（如 `-gif`）；`off` / `no` / `0` / `false` / `none` 关闭过滤。
 
 ### 图片处理、压缩与双页标记
 
@@ -182,63 +228,63 @@ python manga-mobi2cbz.py "D:\ComicsLibrary" --quiet --short-summary --log conver
 
 ### 输入与文件选择
 
-| 参数 | 说明 |
-| --- | --- |
-| `target` | 必填。电子书文件、包含电子书的目录，或含 `*` / `?` 的通配符路径；当前目录用 `.` |
-| `--top-only` | 仅处理目标目录顶层，不递归子目录 |
-| `--min-size BYTES` | 过滤小于指定字节数的电子书；不带数字默认 1000，`0` 关闭 |
-| `--ext-priority EXTS` | 同目录同名仅扩展名不同时保留的格式；逗号分隔，自高至低，默认 `azw3` |
-| `--prefer auto\|mobi7\|mobi8` | mobi7 / mobi8 双目录保留哪份；默认 `auto`（优先 mobi8，无图则回退 mobi7） |
-| `--delete` | 转换成功后删除源电子书（默认保留） |
-| `--overwrite` | 目标 CBZ 已存在时强制重做 |
-| `--timeout 秒` | 单文件超时秒数，默认 600，`0` 表示不限制 |
-| `--output-dir DIR` | 输出目录，自动创建，默认保留相对子目录结构 |
-| `--flatten` | 配合 `--output-dir`，所有 CBZ 平铺至输出目录根下 |
+| 参数                          | 说明                                                                            |
+| ----------------------------- | ------------------------------------------------------------------------------- |
+| `target`                      | 必填。电子书文件、包含电子书的目录，或含 `*` / `?` 的通配符路径；当前目录用 `.` |
+| `--top-only`                  | 仅处理目标目录顶层，不递归子目录                                                |
+| `--min-size BYTES`            | 过滤小于指定字节数的电子书；不带数字默认 1000，`0` 关闭                         |
+| `--ext-priority EXTS`         | 同目录同名仅扩展名不同时保留的格式；逗号分隔，自高至低，默认 `azw3`             |
+| `--prefer auto\|mobi7\|mobi8` | mobi7 / mobi8 双目录保留哪份；默认 `auto`（优先 mobi8，无图则回退 mobi7）       |
+| `--delete`                    | 转换成功后删除源电子书（默认保留）                                              |
+| `--overwrite`                 | 目标 CBZ 已存在时强制重做                                                       |
+| `--timeout 秒`                | 单文件超时秒数，默认 600，`0` 表示不限制                                        |
+| `--output-dir DIR`            | 输出目录，自动创建，默认保留相对子目录结构                                      |
+| `--flatten`                   | 配合 `--output-dir`，所有 CBZ 平铺至输出目录根下                                |
 
 ### 图片与页面
 
-| 参数 | 说明 |
-| --- | --- |
-| `--pages PAGES` | 仅处理指定页；单页 `5`、区间 `1-3`、开区间 `7-*`、逗号混用；亦支持筛选词 |
-| `--drop [EXPR]` | 丢弃冗余图片或按条件过滤；不带值等价于 `--drop extra`；可重复指定（或的关系） |
-| `--img-edit EDIT` | 图片处理管线，可多次指定：`rotate` / `flip` / `grayscale` / `format` / `quality` / `scale` / `trim` / `strip` |
-| `--compress LEVEL` | ZIP 压缩级别 0-9；默认 0（不压缩） |
-| `--double-page [VALUE]` | 双页跨幅检测；默认阈值 2.0，`off` / `no` / `0` 关闭 |
+| 参数                    | 说明                                                                                                          |
+| ----------------------- | ------------------------------------------------------------------------------------------------------------- |
+| `--pages PAGES`         | 仅处理指定页；单页 `5`、区间 `1-3`、开区间 `7-*`、逗号混用；亦支持筛选词                                      |
+| `--drop [EXPR]`         | 丢弃冗余图片或按条件过滤；不带值等价于 `--drop extra`；可重复指定（或的关系）                                 |
+| `--img-edit EDIT`       | 图片处理管线，可多次指定：`rotate` / `flip` / `grayscale` / `format` / `quality` / `scale` / `trim` / `strip` |
+| `--compress LEVEL`      | ZIP 压缩级别 0-9；默认 0（不压缩）                                                                            |
+| `--double-page [VALUE]` | 双页跨幅检测；默认阈值 2.0，`off` / `no` / `0` 关闭                                                           |
 
 ### 元数据与命名
 
-| 参数 | 说明 |
-| --- | --- |
-| `--no-comicinfo` | 不生成 ComicInfo.xml |
-| `--setinfo FIELD=VALUE` | 覆盖 / 新增 ComicInfo 字段，可多次指定 |
-| `--rename[=TEMPLATE]` | 重命名输出 CBZ；无值 = 默认模板，可自定义占位符模板 |
-| `--language LANG` | `auto` / `zh-CN` / `zh-TW` / `ja` / `en` |
-| `--no-color` | 关闭 ANSI 颜色输出 |
+| 参数                    | 说明                                                |
+| ----------------------- | --------------------------------------------------- |
+| `--no-comicinfo`        | 不生成 ComicInfo.xml                                |
+| `--setinfo FIELD=VALUE` | 覆盖 / 新增 ComicInfo 字段，可多次指定              |
+| `--rename[=TEMPLATE]`   | 重命名输出 CBZ；无值 = 默认模板，可自定义占位符模板 |
+| `--language LANG`       | `auto` / `zh-CN` / `zh-TW` / `ja` / `en`            |
+| `--no-color`            | 关闭 ANSI 颜色输出                                  |
 
 ### 查看与模式
 
-| 参数 | 说明 |
-| --- | --- |
+| 参数                        | 说明                                                            |
+| --------------------------- | --------------------------------------------------------------- |
 | `--inspect [MODE][,FILTER]` | 检查模式，`sample` 抽查 1 本（默认）或 `all` 全部；可附加筛选词 |
-| `--inspect-all` | 等价于 `--inspect all` |
-| `--list-images [FILTER]` | 只读图片清单，可附加筛选词 |
-| `--unpack` | 仅解压不转换 |
-| `--repack` | 将 `_cbz` 解包目录打包回 CBZ |
-| `--dry-run` | 试运行，仅打印流程不落盘 |
+| `--inspect-all`             | 等价于 `--inspect all`                                          |
+| `--list-images [FILTER]`    | 只读图片清单，可附加筛选词                                      |
+| `--unpack`                  | 仅解压不转换                                                    |
+| `--repack`                  | 将 `_cbz` 解包目录打包回 CBZ                                    |
+| `--dry-run`                 | 试运行，仅打印流程不落盘                                        |
 
 ### 运行控制
 
-| 参数 | 说明 |
-| --- | --- |
-| `--quiet` | 仅显示错误与汇总 |
-| `--short-summary` | 成功 / 跳过仅显示数量，失败仍列完整路径 |
-| `--log [FILE]` | 全部输出追加写入日志；省略文件名时自动生成 |
-| `--json` | stdout 输出单行紧凑 JSON |
-| `--json-out [FILE]` | 结构化结果写入 JSON 文件；省略文件名时自动生成 |
-| `--progress auto\|on\|off` | 进度条策略，默认 `off`；写 stderr，不进日志 |
-| `--no-progress` | 等价于 `--progress off` |
-| `--debug` | 输出调试日志到 stderr |
-| `--version` | 显示版本号 |
+| 参数                       | 说明                                           |
+| -------------------------- | ---------------------------------------------- |
+| `--quiet`                  | 仅显示错误与汇总                               |
+| `--short-summary`          | 成功 / 跳过仅显示数量，失败仍列完整路径        |
+| `--log [FILE]`             | 全部输出追加写入日志；省略文件名时自动生成     |
+| `--json`                   | stdout 输出单行紧凑 JSON                       |
+| `--json-out [FILE]`        | 结构化结果写入 JSON 文件；省略文件名时自动生成 |
+| `--progress auto\|on\|off` | 进度条策略，默认 `off`；写 stderr，不进日志    |
+| `--no-progress`            | 等价于 `--progress off`                        |
+| `--debug`                  | 输出调试日志到 stderr                          |
+| `--version`                | 显示版本号                                     |
 
 兼容别名：`--drop-extra` 等价于 `--drop extra`，`--drop-small` 等价于 `--drop small`。
 
@@ -246,16 +292,16 @@ python manga-mobi2cbz.py "D:\ComicsLibrary" --quiet --short-summary --log conver
 
 各模式下不生效的参数将被忽略。
 
-| 参数 | mobi→cbz 转换 | `--unpack` | `--list-images` | `--repack` | CBZ 就地修正 |
-| --- | --- | --- | --- | --- | --- |
-| `--img-edit` | 转换输出前应用 | 忽略 | 忽略 | 打包写图前应用 | 就地重编码 |
-| `--drop` | 过滤 / 丢弃 | 忽略 | 忽略（用 FILTER 只读筛选） | 忽略 | 忽略 |
-| `--pages` | 仅处理选中页 | 仅保留选中页 | 忽略 | 仅打包选中页 | 仅处理选中页 |
-| `--double-page` | 写入 DoublePage 标记 | 忽略 | 忽略 | 带回 ComicInfo 时保留原标记 | 忽略 |
-| `--rename` | 输出改名 | 忽略 | 忽略 | 不适用 | 就地改名 |
-| `--setinfo` | 覆盖 ComicInfo | 忽略 | 忽略 | 覆盖 / 生成 ComicInfo | 就地修改 ComicInfo |
-| `--no-comicinfo` | 不生成 | 忽略 | 忽略 | 不带回 ComicInfo | 忽略 |
-| `--delete` | 成功后删源 | 忽略 | 忽略 | 不适用 | 不适用 |
+| 参数             | mobi→cbz 转换        | `--unpack`   | `--list-images`            | `--repack`                  | CBZ 就地修正       |
+| ---------------- | -------------------- | ------------ | -------------------------- | --------------------------- | ------------------ |
+| `--img-edit`     | 转换输出前应用       | 忽略         | 忽略                       | 打包写图前应用              | 就地重编码         |
+| `--drop`         | 过滤 / 丢弃          | 忽略         | 忽略（用 FILTER 只读筛选） | 忽略                        | 忽略               |
+| `--pages`        | 仅处理选中页         | 仅保留选中页 | 忽略                       | 仅打包选中页                | 仅处理选中页       |
+| `--double-page`  | 写入 DoublePage 标记 | 忽略         | 忽略                       | 带回 ComicInfo 时保留原标记 | 忽略               |
+| `--rename`       | 输出改名             | 忽略         | 忽略                       | 不适用                      | 就地改名           |
+| `--setinfo`      | 覆盖 ComicInfo       | 忽略         | 忽略                       | 覆盖 / 生成 ComicInfo       | 就地修改 ComicInfo |
+| `--no-comicinfo` | 不生成               | 忽略         | 忽略                       | 不带回 ComicInfo            | 忽略               |
+| `--delete`       | 成功后删源           | 忽略         | 忽略                       | 不适用                      | 不适用             |
 
 ## 输出结果
 
@@ -271,12 +317,12 @@ python manga-mobi2cbz.py "D:\ComicsLibrary" --quiet --short-summary --log conver
 
 `--json` / `--json-out` 的 `status` 字段取值：
 
-| 模式 | `status` | 失败细分 |
-| --- | --- | --- |
-| 转换 | `ok` / `skip` / `fail` / `timeout` | `reason`：`drm` / `corrupt` / `verify` / `comicinfo` / `no_images` / `pages_empty` / `other` |
-| 检查 | `ok` / `drm` / `invalid` / `noimg` / `timeout` / `fail` | `--json` 每文件一行，`--json-out` 写入全量（含 spine / toc / summary） |
-| 修改 | `modified` / `nochange` / `fail` | 失败原因见 `reason` |
-| 试运行 | `will_skip` / `pending` | 每条记录带 `dry_run: true` |
+| 模式   | `status`                                                | 失败细分                                                                                     |
+| ------ | ------------------------------------------------------- | -------------------------------------------------------------------------------------------- |
+| 转换   | `ok` / `skip` / `fail` / `timeout`                      | `reason`：`drm` / `corrupt` / `verify` / `comicinfo` / `no_images` / `pages_empty` / `other` |
+| 检查   | `ok` / `drm` / `invalid` / `noimg` / `timeout` / `fail` | `--json` 每文件一行，`--json-out` 写入全量（含 spine / toc / summary）                       |
+| 修改   | `modified` / `nochange` / `fail`                        | 失败原因见 `reason`                                                                          |
+| 试运行 | `will_skip` / `pending`                                 | 每条记录带 `dry_run: true`                                                                   |
 
 每条记录共有字段：`source` / `status` / `target` / `reason` / `elapsed_sec`；转换模式另有 `series_source` / `number_source` / `volume_source` / `cover_source` / `dropped_small` / `dropped_filter` / `renamed`。
 
