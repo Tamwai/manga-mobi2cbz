@@ -23,6 +23,11 @@ from pathlib import Path
 
 from PIL import Image  # 仅 TestCbzPageOrderNatsort 行为用例使用（主程序强依赖 Pillow）
 
+# Windows 控制台/管道默认使用区域编码，输出中文日志与用例说明会崩溃
+for _stream in (sys.stdout, sys.stderr):
+    if hasattr(_stream, "reconfigure"):
+        _stream.reconfigure(encoding="utf-8", errors="replace")
+
 ROOT = Path(__file__).resolve().parent.parent
 MAIN = ROOT / "manga-mobi2cbz.py"
 
