@@ -138,6 +138,20 @@ manga-mobi2cbz — 将 mobi/azw/azw3/epub 电子书漫画文件批量转换为 c
 要求: Python 3.10+
 
 更新日志:
+    v3.8.0 (2026-12-10)
+        - 变更：--repack 的 ComicInfo.xml 无法解析时该目录计失败，不再静默
+          丢弃元数据；汇总增加跳过数量
+        - 变更：转换跳过时 JSON 补充目标路径与 reason=exists，存在性校验只查
+          包结构；无输入文件退出码改为 2，--list-images 全部失败退出码为 1
+        - 变更：--drop small 与 --drop 过滤合并为一次判定，不再重复丢图；
+          --pages 开区间起点越界单独提示；--pages double 在 repack/unpack/
+          img-edit 中与 --list-images 使用同一阈值
+        - 修复：--img-edit 格式转换仅对真正重编码的图片改后缀，动图等保留
+          原条目名；CBZ 就地修正保留条目元数据，重名自动追加序号
+        - 修复：--list-images 封面 guide 路径增加越界校验；电子书头部元数据
+          残缺时不再整体丢失；缺失 mobi 依赖不再覆盖 --language 指定语种
+        - 维护：新增 GitHub Actions CI（测试 / Ruff / Pyright）与 pyproject.toml
+          配置，回归测试改为行为测试并扩充至 168 项
     v3.7.0 (2026-12-08)
         - 变更：分页筛选零命中不再中断整批任务，该文件计失败、其他文件继续
         - 变更：单文件超时改用可丢弃的后台线程，进程退出不再等待卡死任务，
@@ -853,10 +867,6 @@ manga-mobi2cbz — 将 mobi/azw/azw3/epub 电子书漫画文件批量转换为 c
           EOCD + testzip 完整性校验、失败清理半成品
 """
 
-__version__ = "3.7.0"
-
-SCRIPT_NAME = "manga-mobi2cbz"
-
 import glob
 import inspect
 import json
@@ -872,6 +882,7 @@ import tempfile
 import zipfile
 import argparse
 import traceback
+import unicodedata
 import statistics
 import xml.etree.ElementTree as ET
 from html.parser import HTMLParser
@@ -882,6 +893,10 @@ from pathlib import Path
 from datetime import datetime
 from collections import Counter
 import threading
+
+__version__ = "3.8.0"
+
+SCRIPT_NAME = "manga-mobi2cbz"
 
 # =========================
 # 多语言（轻量 i18n：zh-CN / zh-TW / en，单文件内完成）
@@ -909,6 +924,7 @@ LANGUAGES = {
         "pages.enabled": "已启用 --pages（{expr}）",
         "pages.selected": "已选中 {count}/{total} 页（--pages {expr}）",
         "pages.skip_out_of_range": "忽略第 {n} 页（越界，全书共 {total} 页）",
+    "pages.open_range_oob": "开区间起点第 {start} 页已超过全书 {total} 页（{start}-* 无有效页）",
         "pages.empty": "--pages 未命中任何有效页（全部越界或空命中），已终止",
         "pages.hit_line": "  {n}. {name}",
         "repack.fail_pages": "  [!] {dir} 因 --pages 空命中未打包",
@@ -958,7 +974,7 @@ LANGUAGES = {
         "error.drop_small_invalid": "无效的 --drop-small 值 '{value}'：支持 auto 或数值(0~1)",
         "error.orient_invalid": "方向筛选值 '{value}' 无效（仅支持 1~8）",
         "convert.drop_small": "  [清理] 丢弃小图 {count} 张{names}",
-        "run.drop_small_total": "丢弃小图合计: {count} 张",
+        "run.drop_total": "合计丢弃图片: {count} 张",
         "inspect.drop_small_preview": "  [提示] 图片中 {count} 张为小图（开启 --drop small 时将被丢弃）",
         "inspect.filter_hits": "  [命中] {count} 张图片命中过滤条件（--inspect 过滤器）",
         "inspect.filter_no_hit": "  [无命中] 没有图片命中过滤条件",
@@ -986,7 +1002,7 @@ LANGUAGES = {
         "repack.skip_exists": "[跳过] {path} 已存在（--overwrite 强制覆盖）",
         "repack.done": "[完成] {name}：共 {count} 张图片，{size} MB",
         "repack.fail": "[失败] {dir} 重新打包失败: {err}",
-        "repack.done_summary": "重新打包完成：成功 {ok} 个，失败 {fail} 个",
+        "repack.done_summary": "重新打包完成：成功 {ok} 个，跳过 {skip} 个，失败 {fail} 个",
         "repack.plan": "将重新打包 {count} 个解包目录：",
     "repack.rename_ignored": "提示：--repack 模式不适用 --rename，已忽略（输出文件名由解包目录名推断）",
         "unpack.plan": "将解包 {count} 个文件：",
@@ -1002,10 +1018,6 @@ LANGUAGES = {
         "tag.clean": "[清理]",
         "tag.sort": "[排序]",
         "tag.dedup": "[去重]",
-        "tag.done": "[完成]",
-        "tag.verify": "[校验]",
-        "tag.verify_fail": "[校验失败]",
-        "tag.timeout": "[超时]",
         "tag.elapsed": "[耗时]",
         "tag.file": "[文件]",
         "tag.pending": "[待转换]",
@@ -1029,6 +1041,7 @@ LANGUAGES = {
         "convert.skip_exists": "  [跳过] 目标已存在: {name}",
         "convert.flatten_conflict_skip": "  [警告] 平铺同名冲突: {src} 与已存在的 {name} 同名，已跳过；如确定覆盖请用 --overwrite",
         "convert.skip_corrupt_reconvert": "  [提示] 目标 {name} 已存在但校验失败（{reason}），自动重新转换",
+    "convert.reconvert_no_comicinfo": "  [提示] 目标 {name} 结构完好但缺少 ComicInfo.xml，按当前参数重新生成",
         "convert.overwrite": "  [覆盖] 将覆盖旧文件，重新生成: {name}",
         "convert.spine": "  [排序] 按 OPF spine 顺序（{count} 张图片）",
         "convert.spine_empty": "  [排序] spine 提取为空，兜底按文件名排序（{count} 张）",
@@ -1156,8 +1169,6 @@ LANGUAGES = {
         "run.total_elapsed": "总耗时: {seconds} 秒",
     "output.mode_preserve": "输出模式: 保留相对子目录结构 -> {dir}",
     "output.mode_flatten": "输出模式: 平铺（--flatten）-> {dir}",
-    "output.renamed_due_to_conflict": "  [提示] 目标 {name} 已存在，已自动重命名为 {new}",
-    "output.flatten_requires_dir": "--flatten 需配合 --output-dir 使用，请同时指定输出目录",
     "error.flatten_without_output_dir": "--flatten 必须与 --output-dir 一起使用（无 --output-dir 时无法平铺）",
     "rel_fallback": "  [警告] 无法计算 {name} 的相对子目录路径（可能跨盘符），回退输出到输出目录根下: {path}",
     # ---- 【修改】CBZ ComicInfo 修改模式 ----
@@ -1269,6 +1280,7 @@ LANGUAGES = {
         "pages.enabled": "已啟用 --pages（{expr}）",
         "pages.selected": "已選取 {count}/{total} 頁（--pages {expr}）",
         "pages.skip_out_of_range": "忽略第 {n} 頁（越界，全書共 {total} 頁）",
+    "pages.open_range_oob": "開區間起點第 {start} 頁已超過全書 {total} 頁（{start}-* 無有效頁）",
         "pages.empty": "--pages 未命中任何有效頁（全部越界或空命中），已終止",
         "pages.hit_line": "  {n}. {name}",
         "repack.fail_pages": "  [!] {dir} 因 --pages 空命中未打包",
@@ -1318,7 +1330,7 @@ LANGUAGES = {
         "error.drop_small_invalid": "無效的 --drop-small 值 '{value}'：支援 auto 或數值(0~1)",
         "error.orient_invalid": "方向篩選值 '{value}' 無效（僅支援 1~8）",
         "convert.drop_small": "  [清理] 丟棄小圖 {count} 張{names}",
-        "run.drop_small_total": "丟棄小圖合計: {count} 張",
+        "run.drop_total": "合計丟棄圖片: {count} 張",
         "inspect.drop_small_preview": "  [提示] 圖片中 {count} 張為小圖（開啟 --drop small 時將被丟棄）",
         "inspect.filter_hits": "  [命中] {count} 張圖片命中過濾條件（--inspect 過濾器）",
         "inspect.filter_no_hit": "  [無命中] 沒有圖片命中過濾條件",
@@ -1346,7 +1358,7 @@ LANGUAGES = {
         "repack.skip_exists": "[跳過] {path} 已存在（--overwrite 強制覆寫）",
         "repack.done": "[完成] {name}：共 {count} 張圖片，{size} MB",
         "repack.fail": "[失敗] {dir} 重新打包失敗: {err}",
-        "repack.done_summary": "重新打包完成：成功 {ok} 個，失敗 {fail} 個",
+        "repack.done_summary": "重新打包完成：成功 {ok} 個，跳過 {skip} 個，失敗 {fail} 個",
         "repack.plan": "將重新打包 {count} 個解包目錄：",
     "repack.rename_ignored": "提示：--repack 模式不適用 --rename，已忽略（輸出檔名由解包目錄名推斷）",
         "unpack.plan": "將解包 {count} 個檔案：",
@@ -1362,10 +1374,6 @@ LANGUAGES = {
         "tag.clean": "[清理]",
         "tag.sort": "[排序]",
         "tag.dedup": "[去重]",
-        "tag.done": "[完成]",
-        "tag.verify": "[校驗]",
-        "tag.verify_fail": "[校驗失敗]",
-        "tag.timeout": "[逾時]",
         "tag.elapsed": "[耗時]",
         "tag.file": "[檔案]",
         "tag.pending": "[待轉換]",
@@ -1389,6 +1397,7 @@ LANGUAGES = {
         "convert.skip_exists": "  [跳過] 目標已存在: {name}",
         "convert.flatten_conflict_skip": "  [警告] 平鋪同名衝突: {src} 與已存在的 {name} 同名，已跳過；如確定覆蓋請用 --overwrite",
         "convert.skip_corrupt_reconvert": "  [提示] 目標 {name} 已存在但校驗失敗，自動重新轉換",
+    "convert.reconvert_no_comicinfo": "  [提示] 目標 {name} 結構完好但缺少 ComicInfo.xml，按目前參數重新產生",
         "convert.overwrite": "  [覆寫] 將覆蓋舊檔，重新生成: {name}",
         "convert.spine": "  [排序] 按 OPF spine 順序（{count} 張圖片）",
         "convert.spine_empty": "  [排序] spine 提取為空，兜底按檔名排序（{count} 張）",
@@ -1574,8 +1583,6 @@ LANGUAGES = {
         "run.total_elapsed": "總耗時: {seconds} 秒",
     "output.mode_preserve": "輸出模式: 保留相對子目錄結構 -> {dir}",
     "output.mode_flatten": "輸出模式: 平鋪（--flatten）-> {dir}",
-    "output.renamed_due_to_conflict": "  [提示] 目標 {name} 已存在，已自動重新命名為 {new}",
-    "output.flatten_requires_dir": "--flatten 需配合 --output-dir 使用，請同時指定輸出目錄",
     "error.flatten_without_output_dir": "--flatten 必須與 --output-dir 一起使用（無 --output-dir 時無法平鋪）",
     "rel_fallback": "  [警告] 無法計算 {name} 的相對子目錄路徑（可能跨磁碟），回退輸出到輸出目錄根下: {path}",
     # ---- 【修改】CBZ ComicInfo 修改模式 ----
@@ -1629,6 +1636,7 @@ LANGUAGES = {
         "pages.enabled": "--pages enabled ({expr})",
         "pages.selected": "selected {count}/{total} pages (--pages {expr})",
         "pages.skip_out_of_range": "ignoring page {n} (out of range; {total} pages total)",
+    "pages.open_range_oob": "open range starts at page {start}, beyond the {total} pages in this book ({start}-* matches nothing)",
         "pages.empty": "--pages matched no valid page (all out of range or empty match), aborted",
         "pages.hit_line": "  {n}. {name}",
         "repack.fail_pages": "  [!] {dir} not repacked: --pages matched nothing",
@@ -1678,7 +1686,7 @@ LANGUAGES = {
         "error.drop_small_invalid": "Invalid --drop-small value '{value}': use auto or a number (0~1)",
         "error.orient_invalid": "Invalid orientation filter value '{value}': only 1~8 allowed",
         "convert.drop_small": "  [Clean] Dropped {count} small image(s){names}",
-        "run.drop_small_total": "Total small images dropped: {count}",
+        "run.drop_total": "Total images dropped: {count}",
         "inspect.drop_small_preview": "  [Note] {count} small image(s) found (will be dropped when --drop small is enabled)",
         "inspect.filter_hits": "  [Hits] {count} image(s) matched the filter (--inspect filter)",
         "inspect.filter_no_hit": "  [No hits] no image matched the filter",
@@ -1706,7 +1714,7 @@ LANGUAGES = {
         "repack.skip_exists": "[Skip] {path} already exists (use --overwrite to force)",
         "repack.done": "[Done] {name}: {count} images, {size} MB",
         "repack.fail": "[Failed] repack failed for {dir}: {err}",
-        "repack.done_summary": "Repack finished: {ok} succeeded, {fail} failed",
+        "repack.done_summary": "Repack finished: {ok} succeeded, {skip} skipped, {fail} failed",
         "repack.plan": "Will repack {count} unpack directory(ies):",
     "repack.rename_ignored": "Note: --rename does not apply to --repack mode and was ignored (output filename is inferred from the unpack directory name)",
         "unpack.plan": "Will unpack {count} file(s):",
@@ -1722,10 +1730,6 @@ LANGUAGES = {
         "tag.clean": "[Clean]",
         "tag.sort": "[Sort]",
         "tag.dedup": "[Dedup]",
-        "tag.done": "[Done]",
-        "tag.verify": "[Verify]",
-        "tag.verify_fail": "[Verify Failed]",
-        "tag.timeout": "[Timeout]",
         "tag.elapsed": "[Elapsed]",
         "tag.file": "[File]",
         "tag.pending": "[Pending]",
@@ -1749,6 +1753,7 @@ LANGUAGES = {
         "convert.skip_exists": "  [Skip] Target already exists: {name}",
         "convert.flatten_conflict_skip": "  [Warning] Flatten name conflict: {src} collides with existing {name}, skipped; use --overwrite to force",
         "convert.skip_corrupt_reconvert": "  [Info] Target {name} exists but failed validation ({reason}), reconverting automatically",
+    "convert.reconvert_no_comicinfo": "  [Info] Target {name} is valid but lacks ComicInfo.xml; regenerating with current options",
         "convert.overwrite": "  [Overwrite] Old file will be replaced, regenerating: {name}",
         "convert.spine": "  [Sort] Using OPF spine order ({count} images)",
         "convert.spine_empty": "  [Sort] spine extraction empty, fell back to filename order ({count} images)",
@@ -1934,8 +1939,6 @@ LANGUAGES = {
         "run.total_elapsed": "Total time: {seconds} s",
     "output.mode_preserve": "Output mode: preserving relative subdirectories -> {dir}",
     "output.mode_flatten": "Output mode: flatten (--flatten) -> {dir}",
-    "output.renamed_due_to_conflict": "  [Info] Target {name} already exists, renamed to {new}",
-    "output.flatten_requires_dir": "--flatten requires --output-dir; please specify an output directory too",
     "error.flatten_without_output_dir": "--flatten must be used together with --output-dir (cannot flatten without an output directory)",
     "rel_fallback": "  [Warning] Cannot compute relative subdirectory path for {name} (possibly crossing drives), falling back to the root of the output directory: {path}",
     # ---- 【Modify】CBZ ComicInfo modification mode ----
@@ -1989,6 +1992,7 @@ LANGUAGES = {
         "pages.enabled": "--pages 有効（{expr}）",
         "pages.selected": "{count}/{total} ページを選択（--pages {expr}）",
         "pages.skip_out_of_range": "ページ {n} を無視（範囲外、全 {total} ページ）",
+    "pages.open_range_oob": "開区間の開始ページ {start} が全 {total} ページを超えています（{start}-* は有効なページなし）",
         "pages.empty": "--pages が有効なページに一致しませんでした（全範囲外または空ヒット）、終了しました",
         "pages.hit_line": "  {n}. {name}",
         "repack.fail_pages": "  [!] {dir} は --pages が空ヒットのためパックされませんでした",
@@ -2038,7 +2042,7 @@ LANGUAGES = {
         "error.drop_small_invalid": "無効な --drop-small 値 '{value}'：auto または数値(0〜1) のいずれか",
         "error.orient_invalid": "方向フィルター値 '{value}' は無効です（1〜8 のみ）",
         "convert.drop_small": "  [クリーン] 小画像を {count} 枚破棄{names}",
-        "run.drop_small_total": "破棄した小画像の合計: {count} 枚",
+        "run.drop_total": "破棄した画像の合計: {count} 枚",
         "inspect.drop_small_preview": "  [注意] 小画像が {count} 枚（--drop small 有効時は破棄されます）",
         "inspect.filter_hits": "  [ヒット] {count} 枚の画像がフィルタ条件に一致（--inspect フィルタ）",
         "inspect.filter_no_hit": "  [該当なし] フィルタ条件に一致する画像はありません",
@@ -2066,7 +2070,7 @@ LANGUAGES = {
         "repack.skip_exists": '[スキップ] {path} は既に存在します（--overwrite で強制上書き）',
         "repack.done": '[完了] {name}: 画像 {count} 枚、{size} MB',
         "repack.fail": '[失敗] {dir} の再パックに失敗: {err}',
-        "repack.done_summary": '再パック完了：成功 {ok} 件、失敗 {fail} 件',
+        "repack.done_summary": '再パック完了：成功 {ok} 件、スキップ {skip} 件、失敗 {fail} 件',
         "repack.plan": '再パックする解凍ディレクトリ {count} 件：',
         "repack.rename_ignored": 'ヒント：--repack モードでは --rename は適用されず無視しました（出力ファイル名は解凍ディレクトリ名から推測）',
         "unpack.plan": '解凍するファイル {count} 件：',
@@ -2082,10 +2086,6 @@ LANGUAGES = {
         "tag.clean": '[クリーンアップ]',
         "tag.sort": '[ソート]',
         "tag.dedup": '[重複除去]',
-        "tag.done": '[完了]',
-        "tag.verify": '[検証]',
-        "tag.verify_fail": '[検証失敗]',
-        "tag.timeout": '[タイムアウト]',
         "tag.elapsed": '[経過時間]',
         "tag.file": '[ファイル]',
         "tag.pending": '[変換待ち]',
@@ -2167,6 +2167,7 @@ LANGUAGES = {
         "convert.skip_exists": '  [スキップ] 対象は既に存在: {name}',
         "convert.flatten_conflict_skip": '  [警告] フラット同名衝突: {src} は既存の {name} と同名のためスキップ（flatten）。上書きする場合は --overwrite を指定してください',
         "convert.skip_corrupt_reconvert": '  [情報] 対象 {name} は存在しますが検証に失敗したため（{reason}）、自動的に再変換します',
+    "convert.reconvert_no_comicinfo": '  [情報] 対象 {name} は構造は正常ですが ComicInfo.xml がないため、現在の設定で再生成します',
         "convert.overwrite": '  [上書き] 古いファイルを上書きし再生成: {name}',
         "convert.spine": '  [ソート] OPF spine 順に抽出（{count} 枚）',
         "convert.spine_empty": '  [ソート] spine 抽出が空のため、ファイル名順にフォールバック（{count} 枚）',
@@ -2294,8 +2295,6 @@ LANGUAGES = {
         "run.total_elapsed": '合計時間: {seconds} 秒',
     "output.mode_preserve": "出力モード: 相対サブディレクトリ構造を保持 -> {dir}",
     "output.mode_flatten": "出力モード: フラット化（--flatten）-> {dir}",
-    "output.renamed_due_to_conflict": "  [情報] 対象 {name} は既に存在するため {new} に自動リネームしました",
-    "output.flatten_requires_dir": "--flatten は --output-dir と併用してください。出力ディレクトリも指定してください",
     "error.flatten_without_output_dir": "--flatten は --output-dir と一緒に使用する必要があります（出力ディレクトリなしではフラット化できません）",
     "rel_fallback": "  [警告] {name} の相対サブディレクトリパスを計算できません（ドライブをまたいでいる可能性）。出力ディレクトリのルートにフォールバックします: {path}",
     # ---- 【変更】CBZ ComicInfo 変更モード ----
@@ -2450,7 +2449,8 @@ def _require_mobi():
     try:
         import mobi as _mobi
     except ImportError:
-        set_language("auto")
+        # 不再调用 set_language("auto")：语言已在 _main 入口按 --language 确定，
+        # 此处重置会覆盖用户显式指定的语种（如 --language ja）
         print(t("error.missing_dependency"))
         print("    pip install mobi")
         sys.exit(1)
@@ -2576,6 +2576,8 @@ class PagesEmptyError(ValueError):
 # 超时后由主线程统一删除，不再依赖被丢弃工作线程的 finally。
 _SCRATCH_PREFIX = "m2c_task_"
 _CLEANUP_QUEUE = "m2c_cleanup_queue.jsonl"
+# tempfile.tempdir 为进程级全局状态，切换/恢复需串行（超时残留线程 + 下一轮任务）
+_tempdir_lock = threading.Lock()
 
 
 def _cleanup_queue_path() -> Path:
@@ -2660,14 +2662,18 @@ def run_with_timeout(func, timeout: float, *args, abort_event: threading.Event |
             box["error"] = exc
 
     scratch: Path | None = None
-    old_tempdir = tempfile.tempdir
+    old_tempdir = None
+    # tempdir 是进程级全局变量：切换/恢复必须串行，否则超时残留线程与下一轮任务
+    # （或嵌套调用）会互相覆盖对方圈养的 scratch
     try:
-        try:
-            scratch = Path(tempfile.mkdtemp(prefix=_SCRATCH_PREFIX))
-            tempfile.tempdir = str(scratch)
-        except OSError:
-            # 圈养失败不影响主流程（退回系统临时目录，仍由各链路 finally 清理）
-            scratch = None
+        with _tempdir_lock:
+            old_tempdir = tempfile.tempdir
+            try:
+                scratch = Path(tempfile.mkdtemp(prefix=_SCRATCH_PREFIX))
+                tempfile.tempdir = str(scratch)
+            except OSError:
+                # 圈养失败不影响主流程（退回系统临时目录，仍由各链路 finally 清理）
+                scratch = None
         th = threading.Thread(target=_target, daemon=True)
         th.start()
         th.join(timeout)
@@ -2681,7 +2687,11 @@ def run_with_timeout(func, timeout: float, *args, abort_event: threading.Event |
             raise box["error"]
         return False, box["value"]
     finally:
-        tempfile.tempdir = old_tempdir
+        with _tempdir_lock:
+            # 仅当全局 tempdir 仍指向本轮 scratch 时恢复，避免覆盖并发/嵌套调用设置的
+            # 更新值（超时后立即恢复的竞态）
+            if scratch is not None and tempfile.tempdir == str(scratch):
+                tempfile.tempdir = old_tempdir
         if scratch is not None:
             _cleanup_task_scratch(scratch)
 
@@ -2851,9 +2861,12 @@ def natural_key(p: Path) -> list:
 
 
     # 输入：cbz 文件路径；输出：(是否通过完整性校验, 校验结果消息)
-def validate_cbz(cbz_path: Path, require_comicinfo: bool = False) -> tuple[bool, str]:
+def validate_cbz(cbz_path: Path, require_comicinfo: bool = False,
+                 deep: bool = True) -> tuple[bool, str]:
     """校验 cbz 文件完整性：检查 EOCD 记录存在且所有条目可正常读取。
 
+    deep=True 时额外逐条目解压校验 CRC（zf.testzip，全量 I/O）；deep=False 只做
+    EOCD/中央目录级校验（用于"目标已存在是否可跳过"的快速判定，避免每轮重复全量解压）。
     require_comicinfo=True 时追加 ComicInfo 校验：ComicInfo.xml 存在、
     可被标准 XML parser 解析、根节点为 ComicInfo。ComicInfo.xml 大小写
     按 ComicInfo 规范固定匹配（不做大小写模糊），避免误收非标准命名。
@@ -2877,9 +2890,10 @@ def validate_cbz(cbz_path: Path, require_comicinfo: bool = False) -> tuple[bool,
         if EOCD_SIGNATURE not in data:
             return False, t("verify.no_eocd")
         with zipfile.ZipFile(str(cbz_path)) as zf:
-            bad = zf.testzip()  # 逐条目解压校验 CRC，返回首个损坏条目名（None=全部完好）
-            if bad is not None:
-                return False, t("verify.bad_entry", name=bad)
+            if deep:
+                bad = zf.testzip()  # 逐条目解压校验 CRC，返回首个损坏条目名（None=全部完好）
+                if bad is not None:
+                    return False, t("verify.bad_entry", name=bad)
             if require_comicinfo:
                 # ComicInfo 三连校验：存在 → 可被标准 XML parser 解析 → 根节点正确，
                 # 任一不满足即视为无效（缺失用 err=missing 标识，区别于解析失败）。
@@ -3412,7 +3426,7 @@ def ebook_to_cbz(ebook_path: Path, prefer: str = "mobi8", drop_expr: object | No
 
     返回 (结果, 状态, 原因, 来源)：状态为 ConvStatus 枚举，
     - OK: 转换成功，结果为 cbz 路径，原因为 None，来源为 {series_source/number_source/cover_source/dropped_small} 字典
-    - SKIP: 目标已存在且未指定 --overwrite，结果为 None，原因为 None，来源为 None
+    - SKIP: 目标已存在且未指定 --overwrite，结果为已存在的 cbz 路径，原因为 "exists"，来源为 None
     - FAIL: 转换失败，结果为 None，原因为失败分类（no_images/drm/comicinfo/verify/other），来源为 None
     """
     rename_info = None
@@ -3424,9 +3438,10 @@ def ebook_to_cbz(ebook_path: Path, prefer: str = "mobi8", drop_expr: object | No
             emit(t("rename.preview", old=ebook_path.name, new=new_stem + ".cbz"), level="summary")
     else:
         cbz_path = target_cbz_path(ebook_path, output_dir, flatten=flatten, input_root=input_root)
-    # 断点续跑：目标已存在（磁盘）且未指定 --overwrite 时，校验有效才跳过；损坏自动重转
+    # 断点续跑：目标已存在（磁盘）且未指定 --overwrite 时，校验有效才跳过；损坏自动重转。
+    # 跳过判定用 deep=False（只看 EOCD/中央目录），避免每次重跑都对整包做全量解压校验。
     if cbz_path.exists() and not overwrite:
-        ok, err = validate_cbz(cbz_path, require_comicinfo=comicinfo)
+        ok, err = validate_cbz(cbz_path, require_comicinfo=comicinfo, deep=False)
         if ok:
             # 源文件比目标新时也重转（mtime 比较），避免旧转换结果残留
             try:
@@ -3439,9 +3454,17 @@ def ebook_to_cbz(ebook_path: Path, prefer: str = "mobi8", drop_expr: object | No
                 emit(t("convert.skip_exists", name=cbz_path.name))
                 if flatten:
                     emit(t("convert.flatten_conflict_skip", name=cbz_path.name, src=ebook_path.name), level="warning")
-                return None, ConvStatus.SKIP, None, None
+                return cbz_path, ConvStatus.SKIP, "exists", None
         else:
-            emit(t("convert.skip_corrupt_reconvert", name=cbz_path.name, reason=err), level="warning")
+            # 区分"旧包仅缺 ComicInfo.xml"与"结构损坏"：前者结构完好，重转为补元数据，
+            # 不应报警为损坏（--no-comicinfo 生成的旧包用默认参数重跑的常见场景）
+            struct_ok = False
+            if comicinfo:
+                struct_ok, _ = validate_cbz(cbz_path, require_comicinfo=False, deep=False)
+            if struct_ok:
+                emit(t("convert.reconvert_no_comicinfo", name=cbz_path.name), level="warning")
+            else:
+                emit(t("convert.skip_corrupt_reconvert", name=cbz_path.name, reason=err), level="warning")
     # SKIP 判断之后才创建输出目录，避免为跳过文件产生空目录
     if output_dir is not None:
         output_dir.mkdir(parents=True, exist_ok=True)
@@ -3543,8 +3566,7 @@ def ebook_to_cbz(ebook_path: Path, prefer: str = "mobi8", drop_expr: object | No
             else:
                 attrs_list = []
             sel_idx, oob = _pages_merge_selection(pages_expr, len(images), attrs_list)
-            if oob:
-                _emit_pages_oob(oob, len(images))
+            _emit_pages_oob(oob, len(images), pages_expr)
             if sel_idx is None or not sel_idx:
                 # 全部越界/空命中 → 本文件计失败，其他文件继续转换
                 emit(t("pages.empty", total=len(images)), level="error")
@@ -3554,21 +3576,20 @@ def ebook_to_cbz(ebook_path: Path, prefer: str = "mobi8", drop_expr: object | No
                        expr=format_pages_hint(pages_expr)), level="summary")
             images = [images[i] for i in sel_idx]
 
-        # 丢弃小图（--drop small）：面积口径 宽×高 < 中位面积×比例 判为小图（封面缩略图等）
+        # 丢弃小图（--drop small）与过滤表达式（--drop 非 extra 条件）合并为一次遍历：
+        # attrs 只在"完整图集"上构建并回填中位数标记一次，避免对已丢弃后的剩余图重新算
+        # 中位数再执行一次 small 过滤（旧实现导致 --drop small 被执行两次、多丢图，
+        # 且 --inspect 预览与实际丢弃不一致）。
         dropped_small = 0
-        if drop_small is not None:
-            images, dropped_names = drop_small_images(images, drop_small)
-            dropped_small = len(dropped_names)
-            if dropped_names:
-                names_suffix = ": " + ", ".join(dropped_names) if not _short_summary else ""
-                emit(t("convert.drop_small", count=dropped_small, names=names_suffix))
-
-        # 丢弃过滤（--drop 非 extra 条件）：格式/分辨率/大小/方向/模式/位深/标记
-        # 与 --list-images 共用 build_image_attrs/eval_filter_atoms 同一引擎
         dropped_filter = 0
-        if drop_expr and any(a[0] != "extra" for grp in drop_expr for a in grp):
-            dropped_filter_names = []
-            kept = []
+        filter_groups = None
+        if drop_expr:
+            # small 已作为独立条件在下方统一处理；含 small 的组不再参与过滤求值，
+            # 否则同一张图会被二次判定，AND 组还会改变"小图必丢"的既有语义。
+            non_small = [g for g in drop_expr if not any(a[0] == "small" for a in g)]
+            if any(a[0] != "extra" for grp in non_small for a in grp):
+                filter_groups = non_small
+        if drop_small is not None or filter_groups:
             # 封面路径集合（OPF guide 优先，文件名关键词兜底），供 cover 原子过滤
             cover_paths = set()
             if opf_path:
@@ -3582,8 +3603,7 @@ def ebook_to_cbz(ebook_path: Path, prefer: str = "mobi8", drop_expr: object | No
             for img in images:
                 if any(k in img.name.lower() for k in COVER_KEYWORDS):
                     cover_paths.add(norm_path(img))
-            # 先构建全量 attrs 并回填 small/overscale 标记（与 --list-images 侧一致），
-            # 使 --drop-extra 的 small/超大页/疑似旋转跨页/异常 等标记条件在转换链路同样生效
+            # 全量 attrs + small/overscale/方向标记（与 --list-images / --inspect 同口径）
             attrs_list = []
             for img in images:
                 attrs = build_image_attrs(img, double_page)
@@ -3592,16 +3612,27 @@ def ebook_to_cbz(ebook_path: Path, prefer: str = "mobi8", drop_expr: object | No
                 attrs_list.append(attrs)
             _fill_small_mark(attrs_list, drop_small)
             _fill_overscale_mark(attrs_list)
+            _fill_orientation_mark(attrs_list)
+            kept = []
+            small_names = []
+            filter_names = []
             for img, attrs in zip(images, attrs_list):
+                if attrs.get("small_hit"):
+                    dropped_small += 1
+                    small_names.append(img.name)
+                    continue
                 # drop 表达式为二维组列表（组间 OR、组内 AND），需逐组求值
-                if any(eval_filter_atoms(attrs, g) for g in drop_expr):
+                if filter_groups and any(eval_filter_atoms(attrs, g) for g in filter_groups):
                     dropped_filter += 1
-                    dropped_filter_names.append(img.name)
-                else:
-                    kept.append(img)
+                    filter_names.append(img.name)
+                    continue
+                kept.append(img)
             images = kept
-            if dropped_filter_names:
-                names_suffix = ": " + ", ".join(dropped_filter_names) if not _short_summary else ""
+            if small_names:
+                names_suffix = ": " + ", ".join(small_names) if not _short_summary else ""
+                emit(t("convert.drop_small", count=dropped_small, names=names_suffix))
+            if filter_names:
+                names_suffix = ": " + ", ".join(filter_names) if not _short_summary else ""
                 emit(t("convert.drop_filter", count=dropped_filter, names=names_suffix))
 
         # 封面补位（v2.0.0）：spine/OPF 未引用封面时按文件名关键词把封面提到首位。
@@ -3635,9 +3666,18 @@ def ebook_to_cbz(ebook_path: Path, prefer: str = "mobi8", drop_expr: object | No
         # arcname 预计算：重名图加序号前缀（与打包一致），ComicInfo Page Image 与打包共用
         arcnames, _ = _compute_arcnames(images)
         fmt_spec = _imi_format_from_ops(img_edit_ops)
-        if fmt_spec is not None:
-            # format 转格式：ComicInfo 与打包条目共用改名（与重编码输出后缀一致）
-            arcnames = {img: _imi_arcname_swap(arc, fmt_spec[1]) for img, arc in arcnames.items()}
+        # --img-edit 先跑管线并缓存结果：只有真正重编码（如动图/多帧被跳过时返回 None）
+        # 的图才做 format 改名，避免 GIF 字节被写进 .jpg 条目、ComicInfo 引用错标。
+        edited_payloads: dict = {}
+        if img_edit_ops:
+            for img in images:
+                new_bytes = apply_image_pipeline(img, img_edit_ops)
+                if new_bytes is not None:
+                    edited_payloads[img] = new_bytes
+            if fmt_spec is not None:
+                # format 转格式：ComicInfo 与打包条目共用改名（与重编码输出后缀一致）
+                arcnames = {img: (_imi_arcname_swap(arc, fmt_spec[1]) if img in edited_payloads else arc)
+                            for img, arc in arcnames.items()}
 
         # Step 3.6: 生成 ComicInfo.xml（默认启用，--no-comicinfo 关闭）
         comicinfo_xml = None
@@ -3688,13 +3728,11 @@ def ebook_to_cbz(ebook_path: Path, prefer: str = "mobi8", drop_expr: object | No
                 seen_paths.add(norm)
                 # arcname 由 _compute_arcnames 预计算（重名加序号前缀），与 ComicInfo Page Image 共用
                 arcname = arcnames[img]
-                if img_edit_ops:
-                    # --img-edit：写图前应用图像处理管线（rotate/strip）；无需改动返回 None
-                    new_bytes = apply_image_pipeline(img, img_edit_ops)
-                    if new_bytes is not None:
-                        zf.writestr(arcname, new_bytes)
-                        img_edited += 1
-                        continue
+                if img in edited_payloads:
+                    # --img-edit：使用预跑管线的重编码结果（format 改名与是否真正重编码一致）
+                    zf.writestr(arcname, edited_payloads[img])
+                    img_edited += 1
+                    continue
                 zf.write(str(img), arcname)
             if img_edited:
                 emit(t("img_edit.processed", count=img_edited), level="summary")
@@ -3834,14 +3872,14 @@ def read_exth_metadata(p: Path) -> dict:
             if pos + 8 > len(head):
                 break  # 记录头越界时保留已解析字段，不再抛 struct.error 丢光元数据
             type_id = struct.unpack(">I", head[pos:pos + 4])[0]
-            l = struct.unpack(">I", head[pos + 4:pos + 8])[0]
-            if l < 8 or pos + l > len(head):
+            rec_len = struct.unpack(">I", head[pos + 4:pos + 8])[0]
+            if rec_len < 8 or pos + rec_len > len(head):
                 break
-            val = head[pos + 8:pos + l].decode("utf-8", errors="replace").strip("\x00")
+            val = head[pos + 8:pos + rec_len].decode("utf-8", errors="replace").strip("\x00")
             key = key_map.get(type_id)
             if key and val and key not in meta:
                 meta[key] = val
-            pos += l
+            pos += rec_len
         return meta
     except Exception:
         return {}
@@ -5494,6 +5532,8 @@ def inspect_ebook(p: Path, min_bytes: int, prefer: str = "mobi8", setinfo_args: 
                 if filter_expr:
                     c_attrs = [build_cbz_image_attrs(zf, n, double_ratio) for n in img_names]
                     _fill_small_mark(c_attrs, extract_small_ratio(filter_expr))
+                    _fill_overscale_mark(c_attrs)
+                    _fill_orientation_mark(c_attrs)
                     c_hits = [a for a in c_attrs if any(eval_filter_atoms(a, g) for g in filter_expr)]
                     info["filter_hits"] = [Path(a["zname"]).name for a in c_hits]
                     if c_hits:
@@ -5535,8 +5575,9 @@ def inspect_ebook(p: Path, min_bytes: int, prefer: str = "mobi8", setinfo_args: 
                                     emit(t("inspect.pagecount_mismatch", declared=declared, actual=total_in_dir), level="warning")
                             except ValueError:
                                 emit(t("inspect.pagecount_non_numeric", raw=pc_node.text.strip()), level="warning")
-                    except Exception:
-                        pass
+                    except Exception as e:
+                        # 单文件容错：ComicInfo 损坏不影响检查结果，但不再静默
+                        emit(t("comicinfo.invalid", err=e), level="warning")
                 info["status"] = "ok"
                 info["page_count"] = total_in_dir
                 info["drm"] = False
@@ -5788,6 +5829,8 @@ def inspect_ebook(p: Path, min_bytes: int, prefer: str = "mobi8", setinfo_args: 
         if filter_expr:
             f_attrs = [build_image_attrs(fp, double_ratio) for fp in all_imgs]
             _fill_small_mark(f_attrs, extract_small_ratio(filter_expr))
+            _fill_overscale_mark(f_attrs)
+            _fill_orientation_mark(f_attrs)
             f_hits = [a for a in f_attrs if any(eval_filter_atoms(a, g) for g in filter_expr)]
             info["filter_hits"] = [a["path"].name for a in f_hits]
             if f_hits:
@@ -6174,74 +6217,113 @@ def rename_cbz_mode(cbz_files: list[Path], args) -> int:
     return len(failed_files)
 
 
+def _clone_zipinfo(info: zipfile.ZipInfo, name: str | None = None) -> zipfile.ZipInfo:
+    """复制源条目的元数据（时间戳/属性/额外字段/压缩方式），仅可替换条目名。
+
+    透传条目必须保留 date_time/external_attr/extra，直接用文件名 str 写回会丢元数据。
+    """
+    zi = zipfile.ZipInfo(name if name is not None else info.filename,
+                         date_time=info.date_time)
+    zi.external_attr = info.external_attr
+    zi.internal_attr = info.internal_attr
+    zi.create_system = info.create_system
+    zi.compress_type = info.compress_type
+    zi.extra = info.extra
+    zi.comment = info.comment
+    return zi
+
+
+def _imi_unique_entry_name(name: str, used: set) -> str:
+    """目标名与已占用条目名冲突（大小写不敏感）时追加 (N) 序号，避免 zip 内重名。"""
+    if name.lower() not in used:
+        return name
+    base, dot, ext = name.rpartition(".")
+    n = 2
+    while True:
+        cand = f"{base} ({n}).{ext}" if dot else f"{name} ({n})"
+        if cand.lower() not in used:
+            return cand
+        n += 1
+
+
 def _rewrite_cbz_images(cbz_path: Path, img_edit_ops: list, out_path: Path | None = None,
-                        pages_expr: object | None = None) -> tuple[int, int]:
+                        pages_expr: object | None = None,
+                        double_ratio: float | None = None) -> tuple[int, int]:
     """就地重写 CBZ：对内部图片应用 --img-edit 管线（v3.6.0 CBZ 方向修正模式）。
 
     保持 CBZ 内非图片条目原样（OPF / 封面等）；ComicInfo.xml 仅在 format
-    改名时同步更新 Pages/Page 的 Image 引用。图片条目压缩类型尽量沿用原条目，
-    format 操作同时把对应图片条目后缀改为目标格式。全部图片均无需改动时返回
-    (0, total) 且不触碰文件；处理失败的图片保留原字节。
+    改名时同步更新 Pages/Page 的 Image 引用。图片条目压缩类型与时间戳等元数据
+    沿用原条目，format 操作同时把对应图片条目后缀改为目标格式（与已有条目重名时
+    自动追加序号）。全部图片均无需改动时返回 (0, total) 且不触碰文件；
+    处理失败的图片保留原字节。
     pages_expr 非 None 时（--pages）：仅对选中页应用管线，其余页原样透传，
     CBZ 总页数不变。越界页汇总提示忽略，全部越界/空命中 → 报错终止。
     页号序号 = 按文件名自然排序后从 1 数（与 --list-images 清单序号同基准）。
     返回 (实际重编码图片数, CBZ 内图片总数)。
     """
-    with zipfile.ZipFile(str(cbz_path)) as zf:
-        infos = list(zf.infolist())
-        ci_original = zf.read("ComicInfo.xml") if any(i.filename == "ComicInfo.xml" for i in infos) else None
-        img_infos = [i for i in infos
-                     if not i.is_dir() and Path(i.filename).suffix.lower() in IMAGE_EXTENSIONS]
-        # 与 --list-images 序号统一：按文件名自然排序后再数页（避免 zip 内存储乱序导致错位）
-        img_infos.sort(key=lambda i: natural_key(Path(i.filename)))
-        if not img_infos:
-            return 0, 0
-        sel_set: set | None = None
-        if pages_expr is not None:
-            attrs_list = _cbz_attrs_roll(zf, img_infos, pages_expr) if _pages_need_attrs(pages_expr) else []
-            sel_idx, oob = _pages_merge_selection(pages_expr, len(img_infos), attrs_list)
-            if oob:
-                _emit_pages_oob(oob, len(img_infos))
-            if sel_idx is None or not sel_idx:
-                # 全部越界/空命中 → 本文件失败，不中断整批
-                emit(t("pages.empty", total=len(img_infos)), level="error")
-                raise PagesEmptyError(t("pages.empty", total=len(img_infos)))
-            sel_set = set(sel_idx)
-        tmpdir = Path(tempfile.mkdtemp(prefix="imi_cbz_"))
-        fmt_spec = _imi_format_from_ops(img_edit_ops)
-        name_map: dict[str, tuple[str, bytes]] = {}
-        for idx, info in enumerate(img_infos):
-            if sel_set is not None and idx not in sel_set:
-                continue  # 未选中页：原样透传，不调用管线
-            cand = tmpdir / f"img_{idx}_{Path(info.filename).name}"
-            cand.write_bytes(zf.read(info.filename))
-            new_bytes = apply_image_pipeline(cand, img_edit_ops)
-            if new_bytes is not None:
-                # format 转格式时同步改名（换后缀）；否则保留原名写回
-                target_name = info.filename
-                if fmt_spec is not None and target_name.rsplit(".", 1)[-1].lower() != fmt_spec[1]:
-                    target_name = _imi_arcname_swap(info.filename, fmt_spec[1])
-                name_map[info.filename] = (target_name, new_bytes)
-    # format 改名后同步 ComicInfo 的页面引用，避免指向已被改名的旧图片
-    ci_override = None
-    if ci_original is not None and name_map:
-        try:
-            ci_root = safe_et_parse(ci_original).getroot()
-            ci_changed = False
-            for page in ci_root.findall("./Pages/Page"):
-                image_ref = page.get("Image")
-                if not image_ref:
-                    continue
-                mapped = name_map.get(image_ref) or name_map.get(image_ref.split("/")[-1])
-                if mapped is not None:
-                    page.set("Image", mapped[0])
-                    ci_changed = True
-            if ci_changed:
-                ci_override = ET.tostring(ci_root, encoding="utf-8", xml_declaration=True)
-        except Exception:
-            pass  # 元数据不可解析时保留原字节，不影响图片改写
-    # 外层读句柄已关闭，才可原子替换目标文件（读写共持句柄致 WinError 5）
+    tmpdir: Path | None = None
+    tmp_out: Path | None = None
     try:
+        with zipfile.ZipFile(str(cbz_path)) as zf:
+            infos = list(zf.infolist())
+            ci_original = zf.read("ComicInfo.xml") if any(i.filename == "ComicInfo.xml" for i in infos) else None
+            img_infos = [i for i in infos
+                         if not i.is_dir() and Path(i.filename).suffix.lower() in IMAGE_EXTENSIONS]
+            # 与 --list-images 序号统一：按文件名自然排序后再数页（避免 zip 内存储乱序导致错位）
+            img_infos.sort(key=lambda i: natural_key(Path(i.filename)))
+            if not img_infos:
+                return 0, 0
+            sel_set: set | None = None
+            if pages_expr is not None:
+                attrs_list = _cbz_attrs_roll(zf, img_infos, pages_expr, double_ratio) if _pages_need_attrs(pages_expr) else []
+                sel_idx, oob = _pages_merge_selection(pages_expr, len(img_infos), attrs_list)
+                _emit_pages_oob(oob, len(img_infos), pages_expr)
+                if sel_idx is None or not sel_idx:
+                    # 全部越界/空命中 → 本文件失败，不中断整批
+                    emit(t("pages.empty", total=len(img_infos)), level="error")
+                    raise PagesEmptyError(t("pages.empty", total=len(img_infos)))
+                sel_set = set(sel_idx)
+            tmpdir = Path(tempfile.mkdtemp(prefix="imi_cbz_"))
+            fmt_spec = _imi_format_from_ops(img_edit_ops)
+            desired: dict[str, tuple[str, bytes]] = {}
+            for idx, info in enumerate(img_infos):
+                if sel_set is not None and idx not in sel_set:
+                    continue  # 未选中页：原样透传，不调用管线
+                cand = tmpdir / f"img_{idx}_{Path(info.filename).name}"
+                cand.write_bytes(zf.read(info.filename))
+                new_bytes = apply_image_pipeline(cand, img_edit_ops)
+                if new_bytes is not None:
+                    # format 转格式时同步改名（换后缀）；否则保留原名写回
+                    target_name = info.filename
+                    if fmt_spec is not None and target_name.rsplit(".", 1)[-1].lower() != fmt_spec[1]:
+                        target_name = _imi_arcname_swap(info.filename, fmt_spec[1])
+                    desired[info.filename] = (target_name, new_bytes)
+        # 冲突消解：被改写条目的原名称会空出，其余条目名保持占用；目标名重复时追加序号
+        name_map: dict[str, tuple[str, bytes]] = {}
+        used = {i.filename.lower() for i in infos if i.filename not in desired}
+        for src_name, (target_name, payload) in desired.items():
+            final_name = _imi_unique_entry_name(target_name, used)
+            used.add(final_name.lower())
+            name_map[src_name] = (final_name, payload)
+        # format 改名后同步 ComicInfo 的页面引用，避免指向已被改名的旧图片
+        ci_override = None
+        if ci_original is not None and name_map:
+            try:
+                ci_root = safe_et_parse(ci_original).getroot()
+                ci_changed = False
+                for page in ci_root.findall("./Pages/Page"):
+                    image_ref = page.get("Image")
+                    if not image_ref:
+                        continue
+                    mapped = name_map.get(image_ref) or name_map.get(image_ref.split("/")[-1])
+                    if mapped is not None:
+                        page.set("Image", mapped[0])
+                        ci_changed = True
+                if ci_changed:
+                    ci_override = ET.tostring(ci_root, encoding="utf-8", xml_declaration=True)
+            except Exception:
+                pass  # 元数据不可解析时保留原字节，不影响图片改写
+        # 外层读句柄已关闭，才可原子替换目标文件（读写共持句柄致 WinError 5）
         if not name_map:
             return 0, len(img_infos)
         target = out_path or cbz_path
@@ -6251,30 +6333,28 @@ def _rewrite_cbz_images(cbz_path: Path, img_edit_ops: list, out_path: Path | Non
         try:
             for info in infos:
                 if info.filename == "ComicInfo.xml" and ci_override is not None:
-                    zfo.writestr(info.filename, ci_override)
+                    zfo.writestr(_clone_zipinfo(info), ci_override)
                 elif info.filename in name_map:
                     target_name, payload = name_map[info.filename]
-                    zfo.writestr(target_name, payload)
+                    zfo.writestr(_clone_zipinfo(info, target_name), payload)
                 else:
-                    data = zfi.read(info.filename)
-                    if info.compress_type != zipfile.ZIP_STORED:
-                        zfo.writestr(info.filename, data, compress_type=info.compress_type)
-                    else:
-                        zfo.writestr(info.filename, data)
+                    zfo.writestr(_clone_zipinfo(info), zfi.read(info.filename))
         finally:
             zfo.close()
             zfi.close()
         os.replace(str(tmp_out), str(target))
         return len(name_map), len(img_infos)
     except Exception:
-        if "tmp_out" in locals() and tmp_out.exists():
+        if tmp_out is not None and tmp_out.exists():
             tmp_out.unlink(missing_ok=True)
         raise
     finally:
-        shutil.rmtree(tmpdir, ignore_errors=True)
+        if tmpdir is not None:
+            shutil.rmtree(tmpdir, ignore_errors=True)
 
 
-def _preview_img_edit_count(cbz_path: Path, pages_expr: object | None = None) -> int:
+def _preview_img_edit_count(cbz_path: Path, pages_expr: object | None = None,
+                            double_ratio: float | None = None) -> int:
     """预览将就地修正的图片数（dry-run / 处理前清单用），不重写不落盘。
 
     不带 --pages 时返回 CBZ 内图片总数；带 --pages 且 pages_expr 非 None 时
@@ -6289,10 +6369,9 @@ def _preview_img_edit_count(cbz_path: Path, pages_expr: object | None = None) ->
             total = len(infos)
             if pages_expr is None or total == 0:
                 return total
-            attrs_list = _cbz_attrs_roll(zf, infos, pages_expr) if _pages_need_attrs(pages_expr) else []
+            attrs_list = _cbz_attrs_roll(zf, infos, pages_expr, double_ratio) if _pages_need_attrs(pages_expr) else []
             sel_idx, oob = _pages_merge_selection(pages_expr, total, attrs_list)
-            if oob:
-                _emit_pages_oob(oob, total)
+            _emit_pages_oob(oob, total, pages_expr)
             if sel_idx is None or not sel_idx:
                 emit(t("pages.empty", total=total), level="error")
                 raise PagesEmptyError(t("pages.empty", total=total))
@@ -6325,7 +6404,7 @@ def modify_cbz_images_mode(cbz_files: list[Path], args) -> int:
                 if pbar is not None:
                     pbar.set_postfix_str(truncate_name(mf.name))
                 try:
-                    n = _preview_img_edit_count(mf, args.pages_expr)
+                    n = _preview_img_edit_count(mf, args.pages_expr, args.double_page)
                     emit(t("img_edit.plan", name=mf.name, count=n), level="summary")
                     json_files.append({
                         "source": str(mf),
@@ -6358,7 +6437,7 @@ def modify_cbz_images_mode(cbz_files: list[Path], args) -> int:
     # 处理前清单：逐文件列出将就地修正的图片数；空命中文件只提示，失败由处理阶段统一计数
     for mf in cbz_files:
         try:
-            n = _preview_img_edit_count(mf, args.pages_expr)
+            n = _preview_img_edit_count(mf, args.pages_expr, args.double_page)
             emit(t("img_edit.plan", name=mf.name, count=n), level="summary")
         except PagesEmptyError:
             continue
@@ -6375,7 +6454,8 @@ def modify_cbz_images_mode(cbz_files: list[Path], args) -> int:
                 pbar.set_postfix_str(truncate_name(mf.name))
             try:
                 edited, total = _rewrite_cbz_images(mf, args.img_edit_ops,
-                                                    pages_expr=args.pages_expr)
+                                                    pages_expr=args.pages_expr,
+                                                    double_ratio=args.double_page)
                 if edited:
                     success += 1
                     emit(t("img_edit.modified", name=mf.name, edited=edited, total=total), level="summary")
@@ -6563,7 +6643,8 @@ def _unpack_target_dir(p: Path, out_root: Path, reserved: set | None = None) -> 
 
 
 def unpack_ebook(p: Path, out_root: Path, pages_expr: object | None = None,
-                 prefer: str = "auto", reserved: set | None = None) -> Path:
+                 prefer: str = "auto", reserved: set | None = None,
+                 double_ratio: float | None = None) -> Path:
     """解包电子书到 out_root 下的同名子目录（默认 源名_扩展名，撞名时再以 (N) 序号避让）。
 
     目录名为 `源名_扩展名`（如 vol.cbz → vol_cbz/，vol.mobi → vol_mobi/），
@@ -6607,10 +6688,9 @@ def unpack_ebook(p: Path, out_root: Path, pages_expr: object | None = None,
                     if Path(fn).suffix.lower() in IMAGE_EXTENSIONS:
                         imgs.append(Path(_root) / fn)
             imgs.sort(key=natural_key)
-            attrs_list = _dir_attrs_roll(imgs, pages_expr) if _pages_need_attrs(pages_expr) else []
+            attrs_list = _dir_attrs_roll(imgs, pages_expr, double_ratio) if _pages_need_attrs(pages_expr) else []
             sel_idx, oob = _pages_merge_selection(pages_expr, len(imgs), attrs_list)
-            if oob:
-                _emit_pages_oob(oob, len(imgs))
+            _emit_pages_oob(oob, len(imgs), pages_expr)
             if sel_idx is None or not sel_idx:
                 # 全部越界/空命中 → 本文件失败（finally 清理 work，不留输出目录）
                 emit(t("pages.empty", total=len(imgs)), level="error")
@@ -6682,7 +6762,8 @@ def unpack_mode(ebook_files: list[Path], args) -> int:
     for mf in ebook_files:
         try:
             out_dir = unpack_ebook(mf, out_root or mf.parent, pages_expr=args.pages_expr,
-                                   prefer=args.prefer, reserved=reserved)
+                                   prefer=args.prefer, reserved=reserved,
+                                   double_ratio=args.double_page)
             emit(t("unpack.done", name=mf.name, dir=out_dir))
             ok_n += 1
         except Exception as e:
@@ -6692,7 +6773,7 @@ def unpack_mode(ebook_files: list[Path], args) -> int:
     return 1 if fail_n else 0
 
 
-def repack_one(src_dir: Path, args) -> bool:
+def repack_one(src_dir: Path, args) -> str:
     """把单个 cbz 解包目录（目录名以 _cbz 结尾，允许带 (N) 序号）打包回 CBZ。
 
     忠实打包：只收白名单图片（jpg/jpeg/png/gif/webp/bmp/tiff），自然排序，
@@ -6703,6 +6784,7 @@ def repack_one(src_dir: Path, args) -> bool:
     （vol_cbz → vol.cbz，vol_cbz (2) → vol (2).cbz），已存在默认跳过，
     --overwrite 强制覆盖；--output-dir 指定目录。
     校验通过才原子替换，失败只删 .tmp 半成品，不碰已有目标。
+    返回状态字符串："ok"=成功，"skip"=目标已存在跳过，"fail"=失败。
     """
     recon_stem, num_suffix, _ext = _unpack_dir_parts(src_dir.name)
     # 还原后的虚拟源文件名（vol_cbz → vol.cbz），供元数据推断按源文件语义走
@@ -6715,19 +6797,18 @@ def repack_one(src_dir: Path, args) -> bool:
     images.sort(key=natural_key)
     if not images:
         emit(t("repack.no_images", dir=src_dir), level="error")
-        return False
+        return "fail"
 
     # --pages 指定页：只打包选中页（页码 = 卷内第 1 张图 = 第 1 页，自然排序基准）
     if getattr(args, "pages_expr", None) is not None:
-        attrs_list = _dir_attrs_roll(images, args.pages_expr) if _pages_need_attrs(args.pages_expr) else []
+        attrs_list = _dir_attrs_roll(images, args.pages_expr, getattr(args, "double_page", None)) if _pages_need_attrs(args.pages_expr) else []
         sel_idx, oob = _pages_merge_selection(args.pages_expr, len(images), attrs_list)
-        if oob:
-            _emit_pages_oob(oob, len(images))
+        _emit_pages_oob(oob, len(images), args.pages_expr)
         if sel_idx is None or not sel_idx:
             # 全部越界/空命中 → 本目录失败，不中断整批
             emit(t("pages.empty", total=len(images)), level="error")
             emit(t("repack.fail_pages", dir=src_dir), level="error")
-            return False
+            return "fail"
         if len(sel_idx) != len(images):
             emit(t("pages.selected", count=len(sel_idx), total=len(images),
                    expr=format_pages_hint(args.pages_expr)), level="summary")
@@ -6736,9 +6817,18 @@ def repack_one(src_dir: Path, args) -> bool:
     # arcname 预计算（跨子目录重名加序号前缀），与 ComicInfo Page Image 共用
     arcnames, skipped_dup = _compute_arcnames(images)
     fmt_spec = _imi_format_from_ops(getattr(args, "img_edit_ops", None))
-    if fmt_spec is not None:
-        # format 转格式：ComicInfo 与打包条目共用改名（与重编码输出后缀一致）
-        arcnames = {img: _imi_arcname_swap(arc, fmt_spec[1]) for img, arc in arcnames.items()}
+    # --img-edit 先跑管线并缓存：只有真正重编码的图才做 format 改名，
+    # 避免动图/多帧被跳过重编码后仍以原格式字节写入新后缀条目
+    edited_payloads: dict = {}
+    if getattr(args, "img_edit_ops", None):
+        for img in images:
+            new_bytes = apply_image_pipeline(img, getattr(args, "img_edit_ops"))
+            if new_bytes is not None:
+                edited_payloads[img] = new_bytes
+        if fmt_spec is not None:
+            # format 转格式：ComicInfo 与打包条目共用改名（与重编码输出后缀一致）
+            arcnames = {img: (_imi_arcname_swap(arc, fmt_spec[1]) if img in edited_payloads else arc)
+                        for img, arc in arcnames.items()}
 
     # ComicInfo.xml：--no-comicinfo 关闭；有则原样带回（--setinfo 叠加）；无则生成基础版
     xml_bytes: bytes | None = None
@@ -6749,8 +6839,9 @@ def repack_one(src_dir: Path, args) -> bool:
         try:
             root = safe_et_parse(existing_ci.read_bytes()).getroot()
         except Exception as e:
+            # 已有 ComicInfo.xml 却无法解析：计入本目录失败，避免静默丢失元数据
             emit(t("comicinfo.invalid", err=e), level="error")
-            root = None
+            return "fail"
         if root is not None:
             meta = _meta_from_comicinfo_root(root)
             inferred = infer_series_number(virtual_src)
@@ -6788,7 +6879,7 @@ def repack_one(src_dir: Path, args) -> bool:
         out_file = src_dir.parent / out_name
     if out_file.exists() and not args.overwrite:
         emit(t("repack.skip_exists", path=out_file), level="warning")
-        return True
+        return "skip"
 
     # 原子打包：先写 .tmp，校验通过后 os.replace；失败只删 .tmp 不碰已有目标
     img_edited = 0
@@ -6801,13 +6892,11 @@ def repack_one(src_dir: Path, args) -> bool:
                 if norm in seen:
                     continue
                 seen.add(norm)
-                if getattr(args, "img_edit_ops", None):
-                    # --img-edit：写图前应用图像处理管线（rotate/strip）
-                    new_bytes = apply_image_pipeline(img, getattr(args, "img_edit_ops"))
-                    if new_bytes is not None:
-                        zf.writestr(arcnames[img], new_bytes)
-                        img_edited += 1
-                        continue
+                if img in edited_payloads:
+                    # --img-edit：使用预跑管线的重编码结果（与 format 改名一致）
+                    zf.writestr(arcnames[img], edited_payloads[img])
+                    img_edited += 1
+                    continue
                 zf.write(str(img), arcnames[img])
             if xml_bytes is not None:
                 zf.writestr("ComicInfo.xml", xml_bytes)
@@ -6815,19 +6904,19 @@ def repack_one(src_dir: Path, args) -> bool:
         if not ok:
             tmp.unlink(missing_ok=True)
             emit(t("convert.verify_fail", name=out_file.name, msg=msg), level="error")
-            return False
+            return "fail"
         os.replace(str(tmp), str(out_file))
     except Exception as e:
         tmp.unlink(missing_ok=True)
         emit(t("repack.fail", dir=src_dir, err=e), level="error")
-        return False
+        return "fail"
     if skipped_dup:
         emit(t("convert.dedup_physical", count=skipped_dup), level="summary")
     if img_edited:
         emit(t("img_edit.processed", count=img_edited), level="summary")
     size_mb = out_file.stat().st_size / (1024 * 1024)
     emit(t("repack.done", name=out_file.name, count=len(images), size=f"{size_mb:.1f}"))
-    return True
+    return "ok"
 
 
 def repack_mode(target: Path, args) -> None:
@@ -6881,13 +6970,16 @@ def repack_mode(target: Path, args) -> None:
         emit_json(json_files, success=0, skipped=0, failed=0,
                   interrupted=False, total_elapsed=0.0)
         sys.exit(0)
-    ok_n = fail_n = 0
+    ok_n = fail_n = skip_n = 0
     for d in dirs:
-        if repack_one(d, args):
+        status = repack_one(d, args)
+        if status == "ok":
             ok_n += 1
+        elif status == "skip":
+            skip_n += 1
         else:
             fail_n += 1
-    emit(t("repack.done_summary", ok=ok_n, fail=fail_n), level="summary")
+    emit(t("repack.done_summary", ok=ok_n, skip=skip_n, fail=fail_n), level="summary")
     sys.exit(1 if fail_n else 0)
 
 
@@ -6944,8 +7036,9 @@ def inspect_mode(ebook_files: list[Path], precheck_skipped: list, args) -> int:
                         mark = rinfo.get("mark") or ""
                         out_disp = _render_rename_preview(rinfo["new_stem"], mark)
                         emit(f"  {t('tag.rename_preview')} {mf.name} -> {out_disp}", level="summary")
-                except Exception:
-                    pass
+                except Exception as e:
+                    # 预览失败不影响 inspect 结果，但不能再静默吞掉
+                    emit(t("rename_cbz.fail", name=mf.name, err=e), level="warning")
             if pbar is not None:
                 pbar.update(1)
     except KeyboardInterrupt:
@@ -7199,29 +7292,6 @@ def _median_area(dims: list) -> float:
     return statistics.median(d[0] * d[1] for d in dims)
 
 
-def drop_small_images(images: list[Path], ratio: float) -> tuple[list[Path], list[str]]:
-    """丢弃尺寸明显偏小的图片：面积（宽×高）< 中位面积×ratio 判为小图（--drop-small）。
-
-    面积口径与 [小图] 标记 / --inspect 预览 / --list-images 的 drop_small_hit 统一；
-    保持原顺序返回保留列表；无法解析尺寸的图片一律保留（不误删）。
-    返回 (保留列表, 被丢弃文件名列表)。
-    """
-    if len(images) < 2:
-        return images, []
-    dims = [image_dimensions(img) for img in images]
-    valid = [d for d in dims if d]
-    if not valid:
-        return images, []
-    med_area = _median_area(valid)
-    kept, dropped = [], []
-    for img, d in zip(images, dims):
-        if d and d[0] * d[1] < med_area * ratio:
-            dropped.append(img)
-        else:
-            kept.append(img)
-    return kept, [p.name for p in dropped]
-
-
 # ============================================================
 # 通用过滤表达式引擎（--list-images FILTER 与 --drop-extra 共用）
 # 词表：格式(裸扩展名) / extra(多余图) / res<N|>N / size<N|>N(带bkmg后缀) /
@@ -7229,7 +7299,6 @@ def drop_small_images(images: list[Path], ratio: float) -> tuple[list[Path], lis
 #       8bit|16bit|24bit|32bit(位深) / cover|double|animated|thumbnail|small(标记)
 # 组合：逗号=OR，'+'=AND（如 gif+res<200 = 同时满足才命中）
 # ============================================================
-import unicodedata  # CJK 显示宽度（列对齐），重复 import 无副作用
 
 _EXT_WORDS = {"jpg", "jpeg", "png", "gif", "webp", "bmp", "tiff", "tif"}
 _CLOSE_WORDS = {"off", "no", "0", "false", "none"}
@@ -7449,16 +7518,17 @@ def _pages_merge_selection(pages, total: int, attrs_list: list):
     return sel, oob
 
 
-def _cbz_attrs_roll(zf, img_infos, pages_expr=None) -> list:
+def _cbz_attrs_roll(zf, img_infos, pages_expr=None, double_ratio=None) -> list:
     """CBZ 内图片属性批量构建（就地修正 / dry-run 预览共用）：
 
     与 --list-images 的 _list_cbz 同一口径：natural 排序后的条目名，cover 判定
     = CBZ 内 OPF guide 优先 + 文件名关键词兜底；回填 small/overscale/orientation 标记。
+    double_ratio 为双页检测阈值（与 --list-images / 转换链路一致），None=关闭。
     """
     cover_zname = _cbz_opf_cover_zname(zf)
     attrs_list = []
     for info in img_infos:
-        a = build_cbz_image_attrs(zf, info.filename, None)
+        a = build_cbz_image_attrs(zf, info.filename, double_ratio)
         nm = info.filename.replace("\\", "/")
         if (cover_zname and cover_zname == nm) or            any(k in Path(info.filename).name.lower() for k in COVER_KEYWORDS):
             a["cover"] = True
@@ -7469,16 +7539,17 @@ def _cbz_attrs_roll(zf, img_infos, pages_expr=None) -> list:
     return attrs_list
 
 
-def _dir_attrs_roll(paths, pages_expr=None) -> list:
+def _dir_attrs_roll(paths, pages_expr=None, double_ratio=None) -> list:
     """目录内图片（解包目录 / --repack 源目录）属性批量构建：
 
     与 --list-images 的电子书分支同口径：cover 按文件名关键词兜底（目录场景无 OPF guide）。
     pages_expr 非 None 时按 _pages_small_ratio 回填 small 标记（--pages small[=比例]
     筛选词需要），与 _cbz_attrs_roll / 转换链路口径一致（P0-1）。
+    double_ratio 为双页检测阈值（--pages double 筛选词需要），None=关闭。
     """
     attrs_list = []
     for p in paths:
-        a = build_image_attrs(p, None)
+        a = build_image_attrs(p, double_ratio)
         if any(k in p.name.lower() for k in COVER_KEYWORDS):
             a["cover"] = True
         attrs_list.append(a)
@@ -7603,10 +7674,20 @@ def expand_pages(pages, total: int):
     return sorted(selected), oob
 
 
-def _emit_pages_oob(oob: list, total: int) -> None:
-    """汇总输出越界页码提示（每页一行 warning）。"""
+def _emit_pages_oob(oob: list, total: int, pages=None) -> None:
+    """汇总输出越界页码提示（每页一行 warning）。
+
+    额外提示开区间起点越界：expand_pages 对 N-* 展开为空时不进入 oob 列表，
+    若不单独提示，用户只能看到"没有有效页"而不知道是起点超出总页数。
+    """
     for p in oob:
         emit(t("pages.skip_out_of_range", n=p, total=total), level="warning")
+    if pages is None:
+        return
+    segs = getattr(pages, "segs", pages)
+    for start, end in segs:
+        if end is None and start > total:
+            emit(t("pages.open_range_oob", start=start, total=total), level="warning")
 
 
 def format_pages_hint(pages) -> str:
@@ -7954,7 +8035,6 @@ def _imi_bg_color(img):
     采样点各位于四角向内 1/10 边长处，避免角落单点噪讯干扰；全部不同则
     取第一个（四角不一致即属于非统一背景，后续 trim 判定不会误裁）。
     极小图（任一边长 < 3px）无法取四角内侧采样点，退化为取中心像素。"""
-    from PIL import Image, ImageChops, ImageOps  # 懒加载：仅在启用 --img-edit 时依赖 Pillow
     rgb = img.convert("RGB")
     w, h = rgb.size
     if w < 3 or h < 3:
@@ -7977,7 +8057,7 @@ def _imi_trim(img, tol: float):
     返回 (img, trimmed)。tol 为颜色差异容差比（0~1）；裁出的 bbox 四周外扩
     _IMAGEDIT_TRIM_SAFE 像素安全边界，避免把接近背景色的内容误切；四边无
     白边或整图均为背景时不动图，返回原图引用。"""
-    from PIL import Image, ImageChops, ImageOps  # 懒加载：仅在启用 --img-edit 时依赖 Pillow
+    from PIL import Image, ImageChops  # 懒加载：仅在启用 --img-edit 时依赖 Pillow
     rgb = img.convert("RGB")
     w, h = rgb.size
     bg = _imi_bg_color(rgb)
@@ -8020,7 +8100,7 @@ def apply_image_pipeline(
         return None
     try:
         raw = img_path.read_bytes()
-        from PIL import Image, ImageChops, ImageOps  # 懒加载：仅在启用 --img-edit 时依赖 Pillow
+        from PIL import Image, ImageOps  # 懒加载：仅在启用 --img-edit 时依赖 Pillow
     except Exception as exc:
         if on_skip:
             on_skip(str(img_path), exc)
@@ -8444,7 +8524,7 @@ def eval_filter_atom(attrs: dict, a) -> bool:
 def _fill_small_mark(attrs_list: list[dict], ratio: float | None) -> None:
     """按全集中位面积回填小图标记与 small_hit 字段（宽×高 < 中位面积×比例）。
 
-    面积口径：与 --drop-small / --drop small 判定（drop_small_hit / drop_small_images /
+    面积口径：与 --drop-small / --drop small 判定（drop_small_hit /
     --inspect 预览）统一同一比例；ratio 为 None 时不标，保证"标了即会丢"：
     有 [小图] 标记的图必被丢弃。small 独立条件词经 eval_filter_atom 读 small_hit 求值，
     因此 _parse_atom 产出 ('small',...) 原子后，此处预填 small_hit 即完成口径统一。"""
@@ -9061,11 +9141,17 @@ def _list_ebook(p: Path, args, double_ratio, list_expr) -> None:
         if images and opf_path:
             href = get_opf_guide_cover_href(opf_path)
             if href:
+                # href 相对 OPF 所在目录（epub 的 OPF 常在 OEBPS/ 子目录），未命中回退解压根目录；
+                # 与 inspect_ebook 一致做解包目录越界校验，防止 ../ / 绝对路径读到包外文件
                 clean = href.split("#", 1)[0]
                 cand = (opf_path.parent / clean).resolve()
-                if not (cand.is_file() and cand.suffix.lower() in IMAGE_EXTENSIONS):
+                if not (_path_inside(opf_path.parent, cand)
+                        and cand.is_file()
+                        and cand.suffix.lower() in IMAGE_EXTENSIONS):
                     cand = (base_dir / clean).resolve()
-                if cand.is_file() and cand.suffix.lower() in IMAGE_EXTENSIONS:
+                if (_path_inside(base_dir, cand)
+                        and cand.is_file()
+                        and cand.suffix.lower() in IMAGE_EXTENSIONS):
                     cover_guide_path = cand
         if images:
             if cover_guide_path is not None:
@@ -9309,6 +9395,7 @@ def list_images_mode(ebook_files: list[Path], args) -> int:
     if not isinstance(double_ratio, (int, float)):
         double_ratio = _parse_double_page_arg(double_ratio) if double_ratio else None
     records = []
+    failed_n = 0
     total_start = time.perf_counter()
     for p in ebook_files:
         if p.suffix.lower() == ".cbz":
@@ -9317,9 +9404,14 @@ def list_images_mode(ebook_files: list[Path], args) -> int:
             rec = _list_ebook(p, args, double_ratio, list_expr)
         if rec is not None:
             records.append(rec)
+        else:
+            failed_n += 1
     # --list-images 的 JSON 输出（--json stdout 精简 / --json-out 落盘全量）
     if _json_stdout or _json_out_path:
         _emit_list_json(records, time.perf_counter() - total_start)
+    # 全部文件解析失败（无任何可列记录）时以非 0 退出，便于脚本/CI 判定
+    if ebook_files and failed_n == len(ebook_files):
+        return 1
     return 0
 
 
@@ -9641,6 +9733,14 @@ def _main() -> None:
             args.target = _val
             setattr(args, _attr, _default)
 
+    # --double-page 统一规范化为 float|None：nargs 兜底可能把默认值复位成字符串 "auto"，
+    # 而 repack/unpack/img-edit 的 --pages 双页筛选需要数值阈值参与比较
+    if not isinstance(args.double_page, (int, float)) and args.double_page is not None:
+        try:
+            args.double_page = _parse_double_page_arg(str(args.double_page))
+        except argparse.ArgumentTypeError:
+            args.double_page = None
+
     # 旧 --inspect-all 隐藏别名归一化：等价 --inspect all
     if args.inspect_all:
         args.inspect = parse_inspect_arg("all")
@@ -9718,7 +9818,6 @@ def _main() -> None:
     # 启动校验：--flatten 必须与 --output-dir 联用，否则报错退出
     if args.flatten and output_dir is None:
         emit(t("error.flatten_without_output_dir"), level="error")
-        emit(t("output.flatten_requires_dir"), level="error")
         sys.exit(2)
 
     # --inspect-all 隐藏别名已在解析后归一化为 --inspect all
@@ -9736,7 +9835,9 @@ def _main() -> None:
     ebook_files = collect_ebook_files(target, include_cbz=args.inspect is not None or args.unpack or args.list_images or bool(args.setinfo) or bool(args.rename) or bool(args.img_edit), top_only=args.top_only)
     if not ebook_files:
         emit(t("run.no_ebooks", path=args.target), level="error")
-        sys.exit(0)
+        # --json / --json-out：即使未找到输入也输出结构化的空 files 数组，退出码 2
+        emit_json([], success=0, skipped=0, failed=0, interrupted=False, total_elapsed=0.0)
+        sys.exit(2)
 
     # 预处理：过滤 0 字节 / 文件头损坏的电子书，直接跳过并记录原因
     precheck_skipped = []  # (Path, reason)
@@ -9877,11 +9978,11 @@ def _main() -> None:
                   failed=0, interrupted=False, total_elapsed=time.perf_counter() - _dryrun_start)
         return
 
-    # 启动告警：扫描上次中断/强杀/断电残留的 *.cbz.tmp 半成品（仅告警不删除，保护用户数据）
+    # 启动告警：扫描上次中断/强杀/断电残留的 *.cbz.tmp.<pid> 半成品（仅告警不删除，保护用户数据）
     try:
         stale = []
         if output_dir is not None and output_dir.is_dir():
-            stale.extend(output_dir.rglob("*.cbz.tmp"))
+            stale.extend(output_dir.rglob("*.cbz.tmp.*"))
         else:
             seen_roots = set()
             for mf in ebook_files:
@@ -9889,7 +9990,7 @@ def _main() -> None:
                 if d in seen_roots:
                     continue
                 seen_roots.add(d)
-                stale.extend(d.rglob("*.cbz.tmp"))
+                stale.extend(d.rglob("*.cbz.tmp.*"))
         stale = sorted(set(stale))
         if stale:
             emit(t("run.stale_tmp", count=len(stale)), level="warning")
@@ -9963,6 +10064,8 @@ def _main() -> None:
             elif status == ConvStatus.SKIP:
                 skipped_files.append(mf)
                 json_status = "skip"
+                json_target = str(result) if result is not None else None
+                json_reason = reason or "exists"
             elif status == ConvStatus.FAIL:
                 failed_files.append(mf)
                 failed_reasons[reason] += 1
@@ -9970,7 +10073,7 @@ def _main() -> None:
                 json_reason = reason
         emit(t("run.elapsed", name=mf.name, seconds=f"{file_elapsed:.2f}"))
         conv_sources = conv_sources or {}
-        drop_total += conv_sources.get("dropped_small") or 0
+        drop_total += (conv_sources.get("dropped_small") or 0) + (conv_sources.get("dropped_filter") or 0)
         _renamed = conv_sources.get("renamed")
         json_files.append({
             "source": str(mf),
@@ -10029,7 +10132,7 @@ def _main() -> None:
         emit(t("run.interrupted_note"), level="summary")
     emit(t("run.stats", success=success, skip=len(skipped_files), fail=len(failed_files)), level="summary")
     if drop_total:
-        emit(t("run.drop_small_total", count=drop_total), level="summary")
+        emit(t("run.drop_total", count=drop_total), level="summary")
     if success_cbzs:
         if _short_summary:
             emit(t("run.output_short", count=len(success_cbzs)), level="summary")

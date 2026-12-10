@@ -2,13 +2,14 @@
 """manga-mobi2cbz 回归测试。
 
 覆盖：多语言别名 / [] 粘贴 / 与或表达式 / 标签与文件名原子 / 处置筛选
-      / overscale 标记回填 / 转换链路与 list 侧标记一致性（源码护栏）。
+      / overscale 标记回填 / 转换与 list 链路标记一致性（行为护栏）。
 不依赖 PIL，纯单元断言 + inspect 源码护栏。运行：
     python tests/test_mobi2cbz.py
 """
 import importlib.util
 import inspect
 import io
+import json
 import subprocess
 import sys
 import tempfile
@@ -100,6 +101,69 @@ def _run_cli(*args) -> subprocess.CompletedProcess:
         [sys.executable, str(MAIN), *args],
         capture_output=True, encoding="utf-8", errors="replace",
     )
+
+
+def _make_img_epub(d: Path, dims, name: str = "multi.epub",
+                   guide_href: str | None = None, fmt: str = "PNG") -> Path:
+    """构造含多张指定尺寸图片的最小 epub（OPF spine 每页一张图）。
+
+    dims: [(w, h), ...]；guide_href 非 None 时写入 OPF guide cover 引用。
+    """
+    ext = "png" if fmt == "PNG" else fmt.lower()
+    manifest, spine, payload = [], [], {}
+    for i, (w, h) in enumerate(dims, 1):
+        buf = io.BytesIO()
+        Image.new("RGB", (w, h), "white").save(buf, format=fmt)
+        fn = f"p{i}.{ext}"
+        payload[fn] = buf.getvalue()
+        manifest.append(f'<item id="i{i}" href="{fn}" media-type="image/{ext}"/>')
+        xh = ('<?xml version="1.0" encoding="utf-8"?>\n'
+              '<html xmlns="http://www.w3.org/1999/xhtml"><head><title>t</title></head>'
+              f'<body><img src="{fn}"/></body></html>')
+        payload[f"c{i}.xhtml"] = xh
+        manifest.append(f'<item id="c{i}" href="c{i}.xhtml" media-type="application/xhtml+xml"/>')
+        spine.append(f'<itemref idref="c{i}"/>')
+    guide = f'<guide><reference type="cover" href="{guide_href}"/></guide>' if guide_href else ''
+    opf = ('<?xml version="1.0"?>\n'
+           '<package xmlns="http://www.idpf.org/2007/opf" version="2.0" unique-identifier="uid">\n'
+           ' <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">\n'
+           '  <dc:title>Multi</dc:title><dc:language>en</dc:language>\n'
+           ' </metadata>\n'
+           f' <manifest>{"".join(manifest)}</manifest>\n'
+           f' <spine>{"".join(spine)}</spine>\n'
+           f'{guide}\n'
+           '</package>')
+    ep = d / name
+    with zipfile.ZipFile(ep, "w") as z:
+        z.writestr("mimetype", "application/epub+zip")
+        z.writestr("content.opf", opf)
+        for k, v in payload.items():
+            z.writestr(k, v)
+    return ep
+
+
+def _img_bytes(w: int, h: int, fmt: str = "PNG") -> bytes:
+    buf = io.BytesIO()
+    Image.new("RGB", (w, h), "white").save(buf, format=fmt)
+    return buf.getvalue()
+
+
+def _make_cbz(p: Path, entries: dict) -> Path:
+    with zipfile.ZipFile(p, "w") as z:
+        for name, data in entries.items():
+            z.writestr(name, data)
+    return p
+
+
+def _last_json(r: subprocess.CompletedProcess) -> dict:
+    """取 stdout 最后一行的紧凑 JSON（主程序 --json 为单行输出）。"""
+    return json.loads(r.stdout.strip().splitlines()[-1])
+
+
+def _image_names_in(cbz: Path) -> list:
+    with zipfile.ZipFile(cbz) as zf:
+        return [n for n in zf.namelist()
+                if Path(n).suffix.lower() in mod.IMAGE_EXTENSIONS]
 
 
 class TestMultiLangAlias(unittest.TestCase):
@@ -486,39 +550,70 @@ class TestSmallParamAlias(unittest.TestCase):
                 parse_atom(v)
 
 
-class TestSourceGuard(unittest.TestCase):
-    """源码护栏：转换链路必须与 list 侧一样回填 small/overscale 标记，防回归。"""
+class TestChainConsistency(unittest.TestCase):
+    """行为护栏：转换/清单两条链路对 small/overscale 标记与统一 --drop 语义保持一致。"""
 
-    def test_conversion_chain_calls_fill_marks(self):
-        src = inspect.getsource(mod.ebook_to_cbz)
-        self.assertIn("_fill_small_mark(attrs_list, drop_small)", src)
-        self.assertIn("_fill_overscale_mark(attrs_list)", src)
+    def _list_record(self, src: Path, *opts) -> dict:
+        j = src.parent / "list.json"
+        r = _run_cli("--list-images", *opts, "--json-out", str(j), str(src))
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        return json.loads(j.read_text(encoding="utf-8"))
 
-    def test_list_chains_call_fill_marks(self):
-        for fn in (mod._list_ebook, mod._list_cbz):
-            src = inspect.getsource(fn)
-            self.assertIn("_fill_small_mark(attrs_list, small_ratio)", src)
-            self.assertIn("_fill_overscale_mark(attrs_list)", src)
+    def _list_marks(self, src: Path, *opts) -> list:
+        data = self._list_record(src, *opts)
+        return [m for img in data["files"][0]["images"] for m in img["marks"]]
 
-    def test_eval_atom_has_cover_extra_fix(self):
-        # 防止 cover_extra 修复被回退
-        src = inspect.getsource(mod.eval_filter_atom)
-        self.assertIn("attrs.get(\"cover\") or attrs.get(\"cover_extra\")", src)
-        self.assertIn("attrs.get(\"extra\") or attrs.get(\"cover_extra\")", src)
+    def test_conversion_drops_overscale(self):
+        # 转换链路必须回填 overscale 标记，--drop overscale 才能命中
+        with tempfile.TemporaryDirectory() as td:
+            d = Path(td)
+            ep = _make_img_epub(d, [(100, 150), (100, 150), (300, 400)])
+            out = d / "out"
+            r = _run_cli("--json", "--drop", "overscale", "--output-dir", str(out), str(ep))
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.assertEqual(len(_image_names_in(out / "multi.cbz")), 2,
+                             "超大页应被 --drop overscale 丢弃")
+            self.assertEqual(_last_json(r)["files"][0]["dropped_filter"], 1)
 
-    def test_list_chains_use_unified_drop(self):
-        # v3.3.0：list/inspect/转换三链路统一 --drop 表达式（list 侧 drop_expr=args.drop + small_ratio）
-        for fn in (mod._list_ebook, mod._list_cbz):
-            src = inspect.getsource(fn)
-            self.assertIn("drop_expr = args.drop", src)
-            self.assertIn("extract_small_ratio(list_expr) or extract_small_ratio(drop_expr)", src)
+    def test_list_small_marks_both_chains(self):
+        # cbz 直读与 epub 解包两条链路都必须回填 small 标记
+        for kind in ("cbz", "epub"):
+            with self.subTest(chain=kind), tempfile.TemporaryDirectory() as td:
+                d = Path(td)
+                if kind == "cbz":
+                    src = _make_cbz(d / "v.cbz", {
+                        "a.png": _img_bytes(100, 150),
+                        "b.png": _img_bytes(100, 150),
+                        "c.png": _img_bytes(20, 15)})
+                else:
+                    src = _make_img_epub(d, [(100, 150), (100, 150), (20, 15)])
+                data = self._list_record(src, "--drop", "small")
+                self.assertEqual(data["summary"]["small"], 1)
+                self.assertEqual(data["summary"]["dropped"], 1)
 
-    def test_inspect_ebook_has_filter_hits(self):
-        # v3.3.0：--inspect [MODE][,FILTER] 命中清单字段与 emit 护栏
-        src = inspect.getsource(mod.inspect_ebook)
-        self.assertIn("\"filter_hits\"", src)
-        self.assertIn("filter_expr", src)
-        self.assertIn("t(\"inspect.filter_hits\"", src)
+    def test_list_overscale_marks_both_chains(self):
+        for kind in ("cbz", "epub"):
+            with self.subTest(chain=kind), tempfile.TemporaryDirectory() as td:
+                d = Path(td)
+                if kind == "cbz":
+                    src = _make_cbz(d / "v.cbz", {
+                        "a.png": _img_bytes(100, 150),
+                        "b.png": _img_bytes(100, 150),
+                        "c.png": _img_bytes(300, 400)})
+                else:
+                    src = _make_img_epub(d, [(100, 150), (100, 150), (300, 400)])
+                self.assertIn("overscale", self._list_marks(src))
+
+    def test_list_expr_small_priority(self):
+        # 清单表达式内 small 条件（--list-images small=...）同样驱动标记
+        with tempfile.TemporaryDirectory() as td:
+            src = _make_cbz(Path(td) / "v.cbz", {
+                "a.png": _img_bytes(100, 150),
+                "b.png": _img_bytes(100, 150),
+                "c.png": _img_bytes(20, 15)})
+            data = self._list_record(src, "small=0.9")
+            self.assertEqual(data["summary"]["small"], 1)
+            self.assertEqual(data["summary"]["dropped"], 1)
 
 
 
@@ -678,13 +773,13 @@ class TestInspectJsonFormats(unittest.TestCase):
 
 
 class TestVersionGuard(unittest.TestCase):
-    """v3.7.0 版本号同步护栏：__version__ / docstring 更新日志。"""
+    """v3.8.0 版本号同步护栏：__version__ / docstring 更新日志。"""
 
-    def test_version_is_3_7_0(self):
-        self.assertEqual(mod.__version__, "3.7.0")
+    def test_version_is_3_8_0(self):
+        self.assertEqual(mod.__version__, "3.8.0")
 
-    def test_docstring_changelog_has_3_7_0(self):
-        self.assertIn("v3.7.0", mod.__doc__)
+    def test_docstring_changelog_has_3_8_0(self):
+        self.assertIn("v3.8.0", mod.__doc__)
         self.assertIn("退出码", mod.__doc__)
 
 
@@ -1528,6 +1623,229 @@ class TestReviewFixes(unittest.TestCase):
             self.assertEqual(len(kept), 1)
             self.assertIn("mobiex_other_tool", kept[0])
 
+
+
+class TestHighPriorityRegressions(unittest.TestCase):
+    """v3.7.x 高优先级修复回归：drop small 单次执行 / pages double / inspect 标记 /
+    残留临时文件扫描 / 无电子书退出码。"""
+
+    def test_drop_small_runs_once(self):
+        """--drop small 只按完整图集中位数判定一次，不得对剩余图二次丢弃。"""
+        with tempfile.TemporaryDirectory() as td:
+            d = Path(td)
+            # 面积 300/550/1000/1000：全集中位 775 → 阈值 387.5，仅 300 应被丢；
+            # 旧实现丢完 300 后剩余中位 1000 → 阈值 500，会再误丢 550。
+            ep = _make_img_epub(d, [(20, 15), (25, 22), (40, 25), (50, 20)])
+            out = d / "out"
+            r = _run_cli("--json", "--drop", "small", "--output-dir", str(out), str(ep))
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            cbz = out / "multi.cbz"
+            self.assertEqual(len(_image_names_in(cbz)), 3, "只能丢弃最小的 1 张")
+            rec = _last_json(r)["files"][0]
+            self.assertEqual(rec["dropped_small"], 1, "汇总应只计一次 small 丢弃")
+
+    def test_pages_double_in_repack(self):
+        """--repack + --pages double 应命中宽高比 ≥2 的跨页图（double_ratio 需透传）。"""
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            src = base / "vol_cbz"
+            src.mkdir()
+            (src / "a.jpg").write_bytes(_img_bytes(100, 150, "JPEG"))
+            (src / "b.jpg").write_bytes(_img_bytes(300, 100, "JPEG"))
+            args = types.SimpleNamespace(
+                no_comicinfo=True, setinfo=None, output_dir=None, overwrite=False,
+                pages_expr=parse_pages_expr(["double"]), double_page=2.0,
+                img_edit_ops=None)
+            self.assertEqual(mod.repack_one(src, args), "ok")
+            self.assertEqual(_image_names_in(base / "vol.cbz"), ["b.jpg"],
+                             "只应打包宽高比 ≥2 的跨页图")
+
+    def test_pages_double_in_cbz_preview(self):
+        """CBZ --img-edit 预览的 --pages double 也应命中（_cbz_attrs_roll 需透传 ratio）。"""
+        with tempfile.TemporaryDirectory() as td:
+            cbz = _make_cbz(Path(td) / "vol.cbz", {
+                "a.png": _img_bytes(100, 150), "b.png": _img_bytes(300, 100)})
+            n = mod._preview_img_edit_count(
+                cbz, parse_pages_expr(["double"]), 2.0)
+            self.assertEqual(n, 1, "跨页图应命中 1 张")
+
+    def test_inspect_filter_marks_double_and_anom(self):
+        """--inspect 的筛选回填应包含 double/overscale/anom（此前恒为 False）。"""
+        with tempfile.TemporaryDirectory() as td:
+            cbz = _make_cbz(Path(td) / "vol.cbz", {
+                "wide.png": _img_bytes(300, 100), "tiny.png": _img_bytes(10, 10)})
+            st, info = mod.inspect_ebook(
+                cbz, 0, "mobi8", None, None, [[("mark", "double")]], 2.0)
+            self.assertEqual(len(info["filter_hits"]), 1, "宽页应命中 double")
+            st2, info2 = mod.inspect_ebook(
+                cbz, 0, "mobi8", None, None, [[("mark", "anom")]], 2.0)
+            self.assertEqual(len(info2["filter_hits"]), 2,
+                             "overscale/缩略图都应计入 anom")
+
+    def test_stale_tmp_scan_matches_pid_suffix(self):
+        """启动扫描应命中实际命名 vol.cbz.tmp.<pid>（旧 rglob(*.cbz.tmp) 永不命中）。"""
+        with tempfile.TemporaryDirectory() as td:
+            d = Path(td)
+            ep = _make_mini_epub(d)
+            out = d / "out"
+            out.mkdir()
+            (out / "vol.cbz.tmp.4242").write_bytes(b"x")
+            r = _run_cli("--language", "en", "--output-dir", str(out), str(ep))
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.assertIn("leftover", (r.stdout + r.stderr).lower(),
+                          "应提示残留半成品临时文件")
+
+    def test_no_ebooks_exit_2_with_empty_json(self):
+        """找不到电子书：退出码 2，且 --json 输出空的 files 数组。"""
+        with tempfile.TemporaryDirectory() as td:
+            r = _run_cli("--json", td)
+            self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+            self.assertEqual(_last_json(r)["files"], [])
+
+
+class TestMidPriorityRegressions(unittest.TestCase):
+    """v3.7.x 中优先级修复回归。"""
+
+    def test_validate_cbz_fast_skips_full_extract(self):
+        """deep=False 的跳过判定不得调用 zf.testzip（避免每轮全量解压）。"""
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as td:
+            cbz = _make_cbz(Path(td) / "vol.cbz", {"a.png": _img_bytes(10, 10)})
+            with mock.patch.object(zipfile.ZipFile, "testzip",
+                                   side_effect=AssertionError("testzip should not run")):
+                ok, _ = mod.validate_cbz(cbz, deep=False)
+            self.assertTrue(ok, "浅校验应直接通过")
+
+    def test_skip_json_has_target_and_reason(self):
+        """已存在跳过时 JSON 的 target/reason 不应为 null。"""
+        with tempfile.TemporaryDirectory() as td:
+            d = Path(td)
+            ep = _make_mini_epub(d)
+            out = d / "out"
+            self.assertEqual(_run_cli("--json", "--output-dir", str(out), str(ep)).returncode, 0)
+            r = _run_cli("--json", "--output-dir", str(out), str(ep))
+            rec = _last_json(r)["files"][0]
+            self.assertEqual(rec["status"], "skip")
+            self.assertEqual(rec["reason"], "exists")
+            self.assertEqual(rec["target"], str(out / "mini.cbz"))
+
+    def test_skip_not_counted_as_success_in_repack(self):
+        """repack 已存在跳过应返回 skip，而不是计入成功。"""
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            src = base / "vol_cbz"
+            src.mkdir()
+            (src / "p1.jpg").write_bytes(b"fake-jpg")
+            (base / "vol.cbz").write_bytes(b"OLD")
+            args = types.SimpleNamespace(no_comicinfo=False, setinfo=None,
+                                         output_dir=None, overwrite=False)
+            self.assertEqual(mod.repack_one(src, args), "skip")
+
+    def test_reconvert_when_only_comicinfo_missing(self):
+        """旧包仅缺 ComicInfo.xml 时按当前参数重生成，不误报损坏。"""
+        with tempfile.TemporaryDirectory() as td:
+            d = Path(td)
+            ep = _make_mini_epub(d)
+            out = d / "out"
+            out.mkdir()
+            _make_cbz(out / "mini.cbz", {"img.png": _img_bytes(10, 10)})
+            r = _run_cli("--language", "en", "--output-dir", str(out), str(ep))
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.assertNotIn("failed validation", (r.stdout + r.stderr).lower())
+            with zipfile.ZipFile(out / "mini.cbz") as zf:
+                self.assertIn("ComicInfo.xml", zf.namelist(),
+                              "应重新生成并写入 ComicInfo.xml")
+
+    def test_open_range_oob_hint(self):
+        """--pages 99-* 在 2 页书上应提示开区间起点越界，而不只是'没有有效页'。"""
+        with tempfile.TemporaryDirectory() as td:
+            cbz = _make_cbz(Path(td) / "vol.cbz", {
+                "p1.png": _img_bytes(10, 10), "p2.png": _img_bytes(10, 10)})
+            r = _run_cli("--language", "en", "--unpack", "--pages", "99-*", str(cbz))
+            self.assertEqual(r.returncode, 1)
+            self.assertIn("beyond", (r.stdout + r.stderr).lower(),
+                          "应提示开区间起点超过总页数")
+
+    def test_list_images_all_fail_exit_1(self):
+        """--list-images 全部文件解析失败时退出码应为 1。"""
+        with tempfile.TemporaryDirectory() as td:
+            # 合法 zip 但无图片：precheck 通过，_list_cbz 解析失败返回 None
+            bad = _make_cbz(Path(td) / "bad.cbz", {"readme.txt": b"no images"})
+            r = _run_cli(str(bad), "--list-images")
+            self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+
+    def test_rewrite_preserves_zipinfo_metadata(self):
+        """透传条目应保留 date_time/external_attr，不因 writestr 丢元数据。"""
+        with tempfile.TemporaryDirectory() as td:
+            cbz = Path(td) / "vol.cbz"
+            zi = zipfile.ZipInfo("note.txt", date_time=(2001, 2, 3, 4, 5, 6))
+            zi.external_attr = 0o600 << 16
+            with zipfile.ZipFile(cbz, "w") as zf:
+                zf.writestr(zi, b"hello")
+                zf.writestr("p.png", _img_bytes(10, 10))
+            edited, total = mod._rewrite_cbz_images(cbz, parse_img_edit(["flip=x"]))
+            self.assertEqual((edited, total), (1, 1))
+            with zipfile.ZipFile(cbz) as zf:
+                info = zf.getinfo("note.txt")
+            self.assertEqual(info.date_time, (2001, 2, 3, 4, 5, 6))
+            self.assertEqual(info.external_attr, 0o600 << 16)
+
+    def test_rewrite_cleans_tmpdir_on_exception(self):
+        """管线抛异常时临时目录不得泄漏（tmpdir 必须在 try 内创建/清理）。"""
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as td:
+            cbz = _make_cbz(Path(td) / "vol.cbz", {"p.png": _img_bytes(10, 10)})
+            before = set(Path(tempfile.gettempdir()).glob("imi_cbz_*"))
+            with mock.patch.object(mod, "apply_image_pipeline",
+                                   side_effect=RuntimeError("boom")):
+                with self.assertRaises(RuntimeError):
+                    mod._rewrite_cbz_images(cbz, parse_img_edit(["flip=x"]))
+            after = set(Path(tempfile.gettempdir()).glob("imi_cbz_*"))
+            self.assertEqual(after, before, "异常路径不得残留 imi_cbz_ 临时目录")
+
+    def test_format_rename_conflict_gets_unique_name(self):
+        """format 改名与同名现有条目冲突时应追加序号，zip 内不得重名。"""
+        with tempfile.TemporaryDirectory() as td:
+            cbz = _make_cbz(Path(td) / "vol.cbz", {
+                "a.jpg": _img_bytes(10, 10, "JPEG"),
+                "a.png": _img_bytes(10, 10, "PNG")})
+            mod._rewrite_cbz_images(cbz, parse_img_edit(["format=png"]))
+            with zipfile.ZipFile(cbz) as zf:
+                names = zf.namelist()
+            self.assertEqual(len(names), len(set(names)), "zip 内不得出现重名条目")
+            self.assertIn("a.png", names)
+            self.assertIn("a (2).png", names)
+
+    def test_animated_gif_not_renamed_on_format(self):
+        """多帧 GIF 被跳过重编码时不得改成 .png 条目（字节仍是 GIF）。"""
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            src = base / "vol_cbz"
+            src.mkdir()
+            frames = [Image.new("RGB", (20, 20), c) for c in ("white", "black")]
+            gif = io.BytesIO()
+            frames[0].save(gif, format="GIF", save_all=True, append_images=frames[1:])
+            (src / "anim.gif").write_bytes(gif.getvalue())
+            args = types.SimpleNamespace(
+                no_comicinfo=True, setinfo=None, output_dir=None, overwrite=False,
+                pages_expr=None, double_page=None,
+                img_edit_ops=parse_img_edit(["format=png"]))
+            self.assertEqual(mod.repack_one(src, args), "ok")
+            with zipfile.ZipFile(base / "vol.cbz") as zf:
+                names = zf.namelist()
+                self.assertIn("anim.gif", names, "跳过的动图应保留原后缀")
+                self.assertTrue(zf.read("anim.gif").startswith(b"GIF8"))
+
+    def test_list_ebook_cover_href_inside_guard(self):
+        """--list-images 的 OPF guide 封面必须做解包目录越界校验。"""
+        src = inspect.getsource(mod._list_ebook)
+        self.assertIn("_path_inside(opf_path.parent", src)
+        self.assertIn("_path_inside(base_dir", src)
+
+    def test_require_mobi_keeps_explicit_language(self):
+        """缺 mobi 依赖时不得用 set_language('auto') 覆盖用户显式语种。"""
+        src = inspect.getsource(mod._require_mobi)
+        self.assertNotIn("\n        set_language(", src)
 
 
 if __name__ == "__main__":

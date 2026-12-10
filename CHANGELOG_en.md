@@ -1,5 +1,33 @@
 # Changelog
 
+## [3.8.0] - 2026-12-10
+
+### Changed
+
+- `--repack` now counts a directory as failed when its ComicInfo.xml cannot be parsed instead of silently discarding metadata; the summary also reports skipped directories
+- Skipped conversions now include the target path and `reason: "exists"` in JSON output; existence checks only inspect package structure, so reruns no longer decompress every entry
+- `--drop small` and `--drop` filters are evaluated in a single pass, so small images are no longer dropped twice; the dropped total now includes filter drops
+- The exit code is now 2 when no input files are found, with an empty JSON result emitted for `--json` / `--json-out`; `--list-images` exits 1 when every file fails to parse
+- `--pages` now reports an open range whose start exceeds the page count; `--pages double` uses the same threshold in repack / unpack / img-edit as `--list-images`
+- `--inspect` filter previews now include overscale and orientation markers, matching `--list-images` and the conversion path
+
+### Fixed
+
+- `--img-edit` format conversion only changes the suffix of images that were actually re-encoded; animated or otherwise skipped images keep their original entry names, preventing byte/extension mismatches and stale ComicInfo references
+- In-place CBZ rewriting preserves each entry's timestamp, compression method and attributes; renamed entries get a numeric suffix when names collide
+- `--list-images` validates cover guide paths against the extraction root, preventing reads outside the package
+- Incomplete ebook header metadata no longer discards fields that were already parsed
+- An explicit `--language` is no longer overridden by dependency auto-detection when `mobi` is missing
+- Stale temporary package scanning now matches `*.cbz.tmp.<pid>`, so interrupted runs are reported correctly
+- ComicInfo parse failures in `--inspect` and rename preview errors are no longer fully silent
+
+### Maintenance
+
+- Added GitHub Actions CI: regression tests on Windows and Linux, with Ruff and Pyright running as non-blocking reports
+- Added Ruff and Pyright configuration in `pyproject.toml`
+- Replaced source-inspection guards with behavior tests and expanded the suite to 168 cases
+- Removed unused i18n message keys and duplicate imports
+
 ## [3.7.0] - 2026-12-08
 
 ### Changed

@@ -1,0 +1,17 @@
+[tool.ruff]
+# 跟随现有代码风格：主脚本以 120 列为主，暂不做全仓重排
+line-length = 120
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "B"]
+# 存量长行不做全量格式化（约束：不跑 ruff format 重排全仓），
+# E501 待后续独立“格式化”变更统一处理。
+ignore = ["E501"]
+
+[tool.pyright]
+# 基本类型检查：仅报告，先不阻塞合并
+typeCheckingMode = "basic"
+pythonVersion = "3.12"
+include = ["manga-mobi2cbz.py", "tests/test_mobi2cbz.py"]
+exclude = ["**/__pycache__", "build", "dist", ".venv", "venv"]
