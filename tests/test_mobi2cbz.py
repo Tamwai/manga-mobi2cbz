@@ -10,6 +10,7 @@ import importlib.util
 import inspect
 import io
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -95,11 +96,20 @@ def _make_mini_epub(d: Path, broken: bool = False) -> Path:
     return ep
 
 
+def _child_env() -> dict:
+    """子进程强制 UTF-8 输出：Windows 管道默认用区域编码，中文提示会崩溃。"""
+    env = os.environ.copy()
+    env["PYTHONIOENCODING"] = "utf-8"
+    env["PYTHONUTF8"] = "1"
+    return env
+
+
 def _run_cli(*args) -> subprocess.CompletedProcess:
     """子进程运行主脚本，返回 CompletedProcess（UTF-8 解码防中文崩溃）。"""
     return subprocess.run(
         [sys.executable, str(MAIN), *args],
         capture_output=True, encoding="utf-8", errors="replace",
+        env=_child_env(),
     )
 
 
@@ -1503,13 +1513,13 @@ class TestReviewFixes(unittest.TestCase):
     def test_timeout_daemon_thread_does_not_delay_exit(self):
         code = (
             "import importlib.util,time;"
-            f"spec=importlib.util.spec_from_file_location('m','{MAIN}');"
+            f"spec=importlib.util.spec_from_file_location('m',{str(MAIN)!r});"
             "m=importlib.util.module_from_spec(spec);spec.loader.exec_module(m);"
             "print(m.run_with_timeout(time.sleep,1,5))"
         )
         start = time.perf_counter()
         r = subprocess.run([sys.executable, "-c", code], capture_output=True,
-                           encoding="utf-8", errors="replace")
+                           encoding="utf-8", errors="replace", env=_child_env())
         elapsed = time.perf_counter() - start
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("(True, None)", r.stdout)
